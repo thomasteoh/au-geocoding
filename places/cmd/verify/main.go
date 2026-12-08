@@ -80,16 +80,17 @@ func main() {
 	}
 
 	// 3. Row counts within tolerance of source published counts.
-	// Expected counts (Victoria AUG 2026): address ~4.18M, poi ~71.9k,
-	// boundary ~2.98k. The POI count is the served dataset's (poi_meta: OSM
-	// replication sequence 4967, 2026-11-12); the earlier figure, 59,720, is
-	// more than 5% below it and failed every current dataset. We check the built tables are present and non-degenerate,
+	// Expected counts (Victoria AUG 2026): address ~4.18M, poi ~62.6k,
+	// boundary ~2.98k. The POI count is the OSM-diff pipeline DB's after the
+	// 2026-12-09 cleanup. The earlier 71.9k counted ~11k interstate and 0,0
+	// rows that daily diffs applied without a region filter had added; the
+	// served dataset has 61.4k after the same cleanup. We check the built tables are present and non-degenerate,
 	// and record actual counts; tolerance is a soft check (the source counts
 	// are the published G-NAF numbers, which the build may legitimately differ
 	// from by the locality filter).
 	counts := map[string]int64{
 		"address":  4184145,
-		"poi":      71854,
+		"poi":      62594,
 		"boundary": 2979,
 	}
 	for tbl, want := range counts {
