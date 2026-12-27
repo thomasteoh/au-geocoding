@@ -42,9 +42,9 @@ func TestSuggestEscapesQuotes(t *testing.T) {
 			tokenize='ascii', prefix='2 3 4')`,
 		`INSERT INTO suggest_idx VALUES ('SL1', 'L1', 'STATION', 'STREET', 'BRIGHTON', '3186', 'VIC')`)
 	for _, prefix := range []string{`"station brighton`, `station" "bri`} {
-		resp := Suggest(context.Background(), db, SuggestRequest{Prefix: prefix})
-		if len(resp.Suggestions) != 1 {
-			t.Errorf("%q: %d suggestions, want 1", prefix, len(resp.Suggestions))
+		resp, err := Suggest(context.Background(), db, SuggestRequest{Prefix: prefix})
+		if err != nil || len(resp.Suggestions) != 1 {
+			t.Errorf("%q: %d suggestions, want 1 (%v)", prefix, len(resp.Suggestions), err)
 		}
 	}
 }

@@ -78,6 +78,9 @@ func build(db *sql.Tx, version string) {
 	for _, s := range []string{
 		`DROP TABLE IF EXISTS addr_trgm`,
 		`DROP TABLE IF EXISTS address`,
+		// Derived from address; buildsuggest makes them again.
+		`DROP TABLE IF EXISTS addr_range`,
+		`DROP TABLE IF EXISTS suggest_idx`,
 	} {
 		if _, err := db.Exec(s); err != nil {
 			log.Fatalf("drop: %v", err)

@@ -146,6 +146,11 @@ func streetLevel(ctx context.Context, db *sql.DB, sets *matchSets, street, stree
 			score *= otherStateScore
 		}
 		full := strings.TrimSpace(name + " " + typ.String)
+		d := &contract.MatchDetail{Street: contract.MatchExact, StreetType: agrees(streetType, typ.String),
+			Locality: contract.MatchExact, State: agrees(state, st.String)}
+		if name != street {
+			d.Street = contract.MatchNear
+		}
 		out = append(out, contract.Candidate{
 			ID:                 contract.CandidateID{Source: "gnaf", PID: "street:" + full + "|" + locality},
 			Kind:               contract.KindAddress,
@@ -155,6 +160,7 @@ func streetLevel(ctx context.Context, db *sql.DB, sets *matchSets, street, stree
 			Text:               full + ", " + placeText(locality, st.String, pc.String),
 			GeocodeReliability: reliabilityStreet,
 			MatchScore:         score,
+			Match:              d,
 		})
 	}
 	return out, rows.Err()
@@ -171,7 +177,24 @@ func localityLevel(ctx context.Context, db *sql.DB, locality, postcode, state st
 			return out, err
 		}
 	}
-	return placeCentre(ctx, db, contract.PrecisionLocality, state, `locality_name = ?`, locality)
+	out, err := placeCentre(ctx, db, contract.PrecisionLocality, state, `locality_name = ?`, locality)
+	if postcode != "" {
+		for i := range out {
+			out[i].Match.Postcode = contract.MatchNone
+		}
+	}
+	return out, err
+}
+
+// agrees compares a part of the query with a candidate's, "" when not asked.
+func agrees(want, have string) string {
+	switch want {
+	case "":
+		return ""
+	case have:
+		return contract.MatchExact
+	}
+	return contract.MatchNone
 }
 
 // postcodeLevel returns the centre of a postcode (see postcodeCentre).
@@ -213,6 +236,15 @@ func placeCentre(ctx context.Context, db *sql.DB, p contract.Precision, want, wh
 			Source:             "gnaf",
 			GeocodeReliability: reliabilityLocality,
 			MatchScore:         1,
+		}
+		c.Match = &contract.MatchDetail{State: agrees(want, state.String)}
+		if p == contract.PrecisionLocality {
+			c.Match.Locality = contract.MatchExact
+			if len(args) > 1 { // the caller's postcode is part of where
+				c.Match.Postcode = contract.MatchExact
+			}
+		} else {
+			c.Match.Postcode = contract.MatchExact
 		}
 		if want != "" && state.String != want {
 			c.MatchScore = otherStateScore

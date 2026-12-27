@@ -73,6 +73,12 @@ type Candidate struct {
 	// scoring phase, carried so ranking can use it without re-deriving.
 	MatchScore float64 `json:"match_score,omitempty"`
 
+	// Match says which parts of the address asked for this candidate agrees
+	// with. Unlike MatchScore it can be tested directly: a right street with no
+	// such house number has Match.Number "none". Unset for POIs, reverse
+	// lookups and intersections. Additive within contract v1.
+	Match *MatchDetail `json:"match,omitempty"`
+
 	// POI only
 	Name     string `json:"name,omitempty"`
 	Brand    string `json:"brand,omitempty"`
@@ -81,6 +87,29 @@ type Candidate struct {
 	// Context
 	LocalityID LocalityID `json:"locality_id,omitempty"`
 	DistanceM  *float64   `json:"distance_m,omitempty"` // set when Anchor was supplied
+}
+
+// Values of the MatchDetail fields.
+const (
+	MatchExact = "exact"
+	MatchRange = "range" // Number only: the address covers it ("12" in 10-14)
+	MatchNear  = "near"  // a close spelling
+	MatchNone  = "none"  // the candidate differs, or has no such part
+)
+
+// MatchDetail compares a candidate with each part of the address asked for,
+// as the query was read: aliases and misspelt suburbs already corrected. A part
+// the query did not name is empty. Number is the lot number when the query
+// gives a lot and no street number.
+type MatchDetail struct {
+	Unit       string `json:"unit,omitempty"`
+	Level      string `json:"level,omitempty"`
+	Number     string `json:"number,omitempty"`
+	Street     string `json:"street,omitempty"`
+	StreetType string `json:"street_type,omitempty"`
+	Locality   string `json:"locality,omitempty"`
+	State      string `json:"state,omitempty"`
+	Postcode   string `json:"postcode,omitempty"`
 }
 
 // Precision is how specific a candidate's point is.

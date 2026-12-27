@@ -113,11 +113,11 @@ Mezzanine 570 Lygon St Carlton	570|LYGON|STREET|CARLTON
 Lot 14 Old Sydney Rd Wallan	|OLD SYDNEY|ROAD|WALLAN|lot 14
 Lot 2 Wellington St Wallan VIC 3756	|WELLINGTON|STREET|WALLAN|lot 2
 # National dataset: the November 2026 G-NAF has these lots at confidence -1 (no
-# contributor lists them any more), which the build drops, so the resolver falls back
-# to the nearest street-number row (the golden VIC-only expectations assumed
+# contributor lists them any more), which the build drops, so the answer is the
+# street (the golden VIC-only expectations assumed
 # the lots existed).
-Lot 12 Ararat St Ballarat Central	1|ARARAT|STREET|BALLARAT CENTRAL|
-LOT 7 Pfeiffers Track, Daylesford	41|PFEIFFERS|TRACK|DAYLESFORD|
+Lot 12 Ararat St Ballarat Central	street:ARARAT STREET|BALLARAT CENTRAL
+LOT 7 Pfeiffers Track, Daylesford	street:PFEIFFERS TRACK|DAYLESFORD
 #
 # postal boxes: G-NAF has no location for one, so the locality (or postcode)
 # it is addressed to, marked as a postal box. 3001 holds no street address.
@@ -213,3 +213,13 @@ PO Box 5 3050	(none)
 PO Box 5 8003	(none)
 3001	postcode:3001
 3551	postcode:3551
+#
+# ---- numbers and ranges ----
+# A number that is not on the street answers at the street, not at another
+# number; one inside a range (10-14) at that address. Streets with no suburb.
+9999 Collins St Melbourne VIC 3000	street:COLLINS STREET|MELBOURNE
+10 George St Brisbane City QLD 4000	street:GEORGE STREET|BRISBANE CITY
+9999 George St Sydney	street:GEORGE STREET|SYDNEY
+12 Smith St Wodonga VIC 3690	(none)
+12 High St Richmond NSW	(none)
+20 Smith St 3066	20|SMITH|STREET|COLLINGWOOD
