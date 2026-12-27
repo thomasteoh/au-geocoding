@@ -32,25 +32,42 @@ import (
 // daily diff would add POIs from every state to a Victorian dataset.
 const vicBBox = "140.9,-39.3,150.1,-33.9"
 
+// auBBox is the whole country with its external territories, Cocos to Norfolk
+// and south to Macquarie. The feed is already cut to Australia; this only
+// keeps out junk such as 0,0.
+const auBBox = "96,-56,169,-8"
+
+// datasetBBox is the region of the dataset itself: Victoria when that is all it
+// has addresses for, else the country. The region must not be left to a flag
+// default, because an edit to a POI outside it deletes that POI.
+func datasetBBox(db *sql.DB) (string, error) {
+	var other bool
+	err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM address WHERE state < 'VIC')
+		OR EXISTS (SELECT 1 FROM address WHERE state > 'VIC')`).Scan(&other)
+	if err != nil {
+		return "", err
+	}
+	if other {
+		return auBBox, nil
+	}
+	return vicBBox, nil
+}
+
 func main() {
 	dbPath := flag.String("db", "data/vic.db", "SQLite DB path; refused while a server has it open")
 	oscPath := flag.String("osc", "", "OSM change file (.osc) to apply")
 	seq := flag.Uint64("seq", 0, "diff replication sequence number (as-of point)")
 	ts := flag.String("ts", "", "diff replication timestamp (RFC3339, as-of point)")
-	bboxFlag := flag.String("bbox", vicBBox, "dataset region minLon,minLat,maxLon,maxLat; POIs outside it are not loaded")
+	bboxFlag := flag.String("bbox", "", "dataset region minLon,minLat,maxLon,maxLat; POIs outside it are not loaded, and are deleted when edited (default: Victoria or Australia, by the states in the dataset)")
 	flag.Parse()
 
 	if *oscPath == "" {
 		log.Fatal("-osc is required")
 	}
-	bbox, err := parseBBox(*bboxFlag)
-	if err != nil {
-		log.Fatalf("-bbox: %v", err)
-	}
-
 	// Parse the as-of replication point. If provided, it's stamped on changed
 	// rows (last-modified) and advances the dataset anchor (poi_meta).
 	var asOf time.Time
+	var err error
 	if *ts != "" {
 		asOf, err = time.Parse(time.RFC3339, *ts)
 		if err != nil {
@@ -64,6 +81,16 @@ func main() {
 	}
 	defer release()
 	defer db.Close()
+
+	if *bboxFlag == "" {
+		if *bboxFlag, err = datasetBBox(db); err != nil {
+			log.Fatalf("dataset region: %v", err)
+		}
+	}
+	bbox, err := parseBBox(*bboxFlag)
+	if err != nil {
+		log.Fatalf("-bbox: %v", err)
+	}
 
 	// Migrate an older DB: the R2.5 schema (sequence_number/timestamp on poi,
 	// the poi_meta anchor) may not exist on a DB materialised before R2.5 was
