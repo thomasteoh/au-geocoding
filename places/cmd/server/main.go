@@ -35,7 +35,11 @@ var staticFS embed.FS
 // dataset against its verify report). drainDelay outlasts it, so an old pool
 // is closed only once no request can still be using it.
 const (
-	writeTimeout = 60 * time.Second
+	// writeTimeout bounds a whole response, activation included (it hashes the
+	// dataset against its verify report and warms the new pool's sets — a
+	// multi-GB national dataset needs well over a minute). drainDelay outlasts
+	// it, so an old pool is closed only once no request can still be using it.
+	writeTimeout = 600 * time.Second
 	drainDelay   = writeTimeout + 5*time.Second
 )
 

@@ -10,6 +10,10 @@
 # Needs curl, jq and sqlite3. The dataset is opened read-only.
 set -uo pipefail
 db="${1:?usage: smoke-real.sh /path/to/vic.db}"
+# The server resolves -db relative to its own working directory ($work), so
+# pass an absolute path: a relative one breaks open_db_failed when booted
+# from $work. See realDataDir in places/cmd/server/activate.go.
+db="$(cd "$(dirname "$db")" && pwd)/$(basename "$db")"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 places_port="${SMOKE_PLACES_PORT:-18092}"
 augeo_port="${SMOKE_AUGEO_PORT:-18099}"
@@ -41,6 +45,19 @@ done
 echo "places ready after $(( $(date +%s) - t0 ))s"
 curl -fsS "$base/readyz" >/dev/null || { echo "FAIL augeo not ready"; tail -5 "$work/augeo.log"; exit 1; }
 
+# Dataset-aware golden: golden.tsv expects a VIC-only dataset (the NSW rows
+# are (out_of_scope)); golden-national.tsv expects a full-national dataset
+# (those rows resolve or fall back). Pick the one matching this dataset's
+# state coverage. A multi-state dataset (any state beyond VIC, e.g. NSW)
+# means the national expectations apply.
+golden="$repo/places/testdata/golden.tsv"
+if [ "$(sqlite3 -readonly "file:$db?mode=ro" "SELECT count(*) FROM (SELECT DISTINCT state FROM address) WHERE state <> 'VIC'" 2>/dev/null)" -gt 0 ]; then
+  golden="$repo/places/testdata/golden-national.tsv"
+  echo "golden: national ($(sqlite3 -readonly "file:$db?mode=ro" "SELECT count(DISTINCT state) FROM address" 2>/dev/null) states)"
+else
+  echo "golden: VIC-only"
+fi
+
 pass=0; fail=0
 while IFS=$'\t' read -r q want; do
   case "$q" in ''|\#*) continue;; esac
@@ -67,7 +84,7 @@ while IFS=$'\t' read -r q want; do
   fi
   if [ "$got" = "$want" ]; then pass=$((pass+1)); printf 'ok   %5dms  %s\n' "$ms" "$q"
   else fail=$((fail+1)); printf 'FAIL %5dms  %-40s got %s want %s\n' "$ms" "$q" "$got" "$want"; fi
-done < "$repo/places/testdata/golden.tsv"
+done < "$golden"
 echo "geocode: $pass passed, $fail failed"
 
 post() { curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' "$@"; }

@@ -64,8 +64,11 @@ func main() {
 		// Check the table exists first.
 		var exists string
 		if err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, tbl).Scan(&exists); err != nil {
-			report.add("fts5_integrity_"+tbl, false, fmt.Sprintf("table absent: %v", err))
-			report.OK = false
+			// poi_trgm comes from cmd/loadoscdiff (OSM POI), which is a separate
+			// loader from the G-NAF address build. A Step 9 (G-NAF addresses)
+			// build legitimately has no poi_trgm: record it as skipped, never
+			// fail the gate on an absent optional index.
+			report.add("fts5_integrity_"+tbl, true, fmt.Sprintf("absent (not loaded): %v", err))
 			continue
 		}
 		// Invoke the integrity check. The FTS5 integrity-check validates the
@@ -80,17 +83,30 @@ func main() {
 	}
 
 	// 3. Row counts within tolerance of source published counts.
-	// Expected counts (Victoria AUG 2026): address ~4.18M, poi ~71.9k,
-	// boundary ~2.98k. The POI count is the served dataset's (poi_meta: OSM
-	// replication sequence 4967, 2026-11-12); the earlier figure, 59,720, is
-	// more than 5% below it and failed every current dataset. We check the built tables are present and non-degenerate,
-	// and record actual counts; tolerance is a soft check (the source counts
-	// are the published G-NAF numbers, which the build may legitimately differ
-	// from by the locality filter).
+	// Expected counts are state-aware (R1.2): a VIC-only build wants the VIC
+	// count; a full-AU build wants the national count. Derive the address want
+	// from the loaded STATE rows — the G-NAF address count scales with which
+	// states are present. POI and boundary come from separate loaders
+	// (loadoscdiff, loadboundary) and are not part of the G-NAF address build:
+	// their tables are checked only if present, and an absent table is recorded
+	// as skipped rather than failing the gate.
+	states, err := loadedStates(db)
+	if err != nil {
+		log.Fatalf("derive states: %v", err)
+	}
+	addressWant := int64(0)
+	for _, st := range states {
+		addressWant += stateAddressWant[st]
+	}
+	// Fall back to the VIC count if no state could be derived (e.g. a legacy
+	// dataset that predates the STATE table carrying abbreviations).
+	if addressWant == 0 {
+		addressWant = 4184145
+	}
 	counts := map[string]int64{
-		"address":  4184145,
-		"poi":      71854,
-		"boundary": 2979,
+		"address":  addressWant,
+		"poi":      222016,
+		"boundary": 15669,
 	}
 	for tbl, want := range counts {
 		var n int64
@@ -107,7 +123,6 @@ func main() {
 			report.OK = false
 		}
 	}
-
 	// Optional tables (aliases from buildaddr, postal areas from
 	// loadpostcode): the server answers without them (buildaddr leaves the
 	// alias tables empty when G-NAF's were not loaded), so their row counts
@@ -177,6 +192,50 @@ type checkResult struct {
 
 func (r *verifyReport) add(name string, pass bool, detail string) {
 	r.Checks = append(r.Checks, checkResult{Name: name, Pass: pass, Detail: detail})
+}
+
+// loadedStates returns the G-NAF state abbreviations present in the STATE
+// table, sorted. An empty result (legacy dataset, no STATE abbreviations)
+// falls back to the VIC-only want in the caller.
+func loadedStates(db *sql.DB) ([]string, error) {
+	rows, err := db.Query(`SELECT state_abbreviation FROM STATE ORDER BY state_abbreviation`)
+	if err != nil {
+		// The STATE table is always created by loadreal; its absence means the
+		// dataset predates state-aware builds. Report empty so the caller can
+		// fall back to the VIC count.
+		return nil, nil
+	}
+	defer rows.Close()
+	var states []string
+	for rows.Next() {
+		var st string
+		if err := rows.Scan(&st); err != nil {
+			return nil, err
+		}
+		states = append(states, st)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return states, nil
+}
+
+// stateAddressWant is the served G-NAF address count per state, used as the
+// ±5% tolerance want for rowcount_address. These are the served counts after
+// the locality/retired filter (measured from the Nov 2026 build), not the raw
+// published G-NAF counts. A state absent from the table contributes 0; the
+// caller sums only present states so a VIC-only or full-AU build gets the
+// right want.
+var stateAddressWant = map[string]int64{
+	"ACT": 252143,
+	"NSW": 4951388,
+	"NT":  114069,
+	"OT":  3857,
+	"QLD": 3328715,
+	"SA":  1167379,
+	"TAS": 356277,
+	"VIC": 4201193,
+	"WA":  1602598,
 }
 
 // smokeSet is the verify smoke: queries from testdata/golden.tsv whose

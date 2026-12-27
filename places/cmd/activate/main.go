@@ -64,7 +64,7 @@ func main() {
 		log.Fatalf("encode request: %v", err)
 	}
 	body := string(payload)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, *ctrlURL, strings.NewReader(body))
 	if err != nil {

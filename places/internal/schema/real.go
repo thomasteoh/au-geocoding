@@ -231,7 +231,11 @@ func LoadPSV(db *sql.DB, path, table string, columns []string, hasHeader bool) e
 	placeholders := strings.Repeat("?, ", len(columns))
 	placeholders = strings.TrimSuffix(placeholders, ", ")
 
-	// Transaction for speed. Commit every 50k rows (keeps memory bounded).
+	// Single transaction for speed; the prepared statement is reused for the
+	// whole load. A bulk loader sets journal_mode=OFF/synchronous=OFF (R1.4),
+	// so a single transaction is both fast and safe — the file is only ever
+	// published after stage 6 verify. Memory stays bounded because rows are
+	// streamed and the statement holds no per-row state.
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("tx: %w", err)
@@ -242,12 +246,17 @@ func LoadPSV(db *sql.DB, path, table string, columns []string, hasHeader bool) e
 	if err != nil {
 		return fmt.Errorf("prepare %s: %w", table, err)
 	}
+	defer stmt.Close()
 
 	// Stream rows. bufio scanner; skip header if present.
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1024*1024), 1024*1024) // large lines (postcode/name fields)
 	first := true
 	count := 0
+	// One reusable vals slice for the whole load — allocating it per row is
+	// the hot path (a 590MB PSV is ~2M rows). strings.Split also allocates a
+	// []string per row; parse fields directly into vals instead.
+	vals := make([]interface{}, len(columns))
 	for sc.Scan() {
 		line := sc.Text()
 		if first && hasHeader {
@@ -255,37 +264,32 @@ func LoadPSV(db *sql.DB, path, table string, columns []string, hasHeader bool) e
 			continue // skip header
 		}
 		first = false
-		fields := strings.Split(line, "|")
-		if len(fields) > len(columns) {
-			fields = fields[:len(columns)]
-		}
-		vals := make([]interface{}, len(columns))
-		for i := range columns {
-			if i < len(fields) {
-				vals[i] = fields[i]
-			} else {
-				vals[i] = nil
+		// Split into the reusable vals slice, in place, without a per-row
+		// []string allocation. Fields beyond len(columns) are dropped; short
+		// lines leave the remainder nil (matches the old Split+truncate).
+		i := 0
+		start := 0
+		for i < len(columns) {
+			// advance to the next '|' or end
+			j := start
+			for j < len(line) && line[j] != '|' {
+				j++
 			}
+			vals[i] = line[start:j]
+			i++
+			if j >= len(line) {
+				// no more fields; zero the rest
+				for ; i < len(columns); i++ {
+					vals[i] = nil
+				}
+				break
+			}
+			start = j + 1
 		}
 		if _, err := stmt.Exec(vals...); err != nil {
 			return fmt.Errorf("%s row %d: %w", table, count, err)
 		}
 		count++
-		// Batch commit; re-prepare stmt on the new tx.
-		if count%50000 == 0 {
-			if err := tx.Commit(); err != nil {
-				return fmt.Errorf("tx commit %d: %w", count, err)
-			}
-			tx, err = db.Begin()
-			if err != nil {
-				return err
-			}
-			stmt.Close()
-			stmt, err = tx.Prepare(fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", table, colList, placeholders))
-			if err != nil {
-				return fmt.Errorf("re-prepare: %w", err)
-			}
-		}
 	}
 	if err := sc.Err(); err != nil {
 		return err
@@ -293,7 +297,6 @@ func LoadPSV(db *sql.DB, path, table string, columns []string, hasHeader bool) e
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("final tx commit: %w", err)
 	}
-	stmt.Close()
 	fmt.Printf("  %s: %d rows\n", table, count)
 	return nil
 }

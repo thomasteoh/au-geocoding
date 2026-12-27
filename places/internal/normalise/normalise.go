@@ -529,6 +529,16 @@ func ParseIntersection(input string, maxTokens int, localitySet map[string]bool,
 	if shared && a.Type == "" {
 		a.Type = p.StreetType
 	}
+	// Shared-suffix elision: "DONCASTER AND BLACKBURN ROAD" is read as
+	// DONCASTER ROAD x BLACKBURN ROAD — the "ROAD" suffix is the right street's
+	// type and applies to both. When the left street carries no type but the
+	// right does, and there is no corner word, the right's type is both
+	// streets'. Without this the left street is "too weak" to read as an
+	// intersection (no type, no corner), so the user's canonical phrasing
+	// declines. Only take it when the right parse actually yielded a type.
+	if !corner && !shared && a.Type == "" && p.StreetType != "" {
+		a.Type = p.StreetType
+	}
 	if !corner && !shared && (a.Type == "" || p.StreetType == "") {
 		return Intersection{}, false
 	}

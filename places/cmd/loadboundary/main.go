@@ -20,6 +20,7 @@ import (
 	"log"
 	"os"
 	"sort"
+	"strings"
 
 	_ "modernc.org/sqlite"
 
@@ -29,24 +30,36 @@ import (
 
 func main() {
 	dbPath := flag.String("db", "data/vic.db", "SQLite DB path; refused while a server has it open (build a staging copy, then activate it)")
-	shpPath := flag.String("shp", "data/VIC_LOC_GDA94/vic_localities.shp", "Shapefile path")
-	dbfPath := flag.String("dbf", "data/VIC_LOC_GDA94/vic_localities.dbf", "DBF path")
+	shpPath := flag.String("shp", "data/VIC_LOC_GDA94/vic_localities.shp", "Comma-separated list of shapefile paths (one per state), e.g. ACT:...,NSW:...")
+	dbfPath := flag.String("dbf", "data/VIC_LOC_GDA94/vic_localities.dbf", "Comma-separated list of DBF paths, paired by position with -shp")
 	_ = flag.Int("batch", 0, "ignored: the load is now a single transaction")
 	outlines := flag.Bool("outlines", true, "build the P10 locality outlines")
 	viewbox := flag.Int("viewbox", boundary.DefaultViewBox, "outline viewbox size in pixels (R10.8)")
 	subpixel := flag.Float64("subpixel", boundary.DefaultSubPixel, "outline tolerance as a fraction of a pixel; also the fidelity gate (R10.3)")
 	flag.Parse()
 
-	r, err := boundary.Open(*shpPath, *dbfPath)
-	if err != nil {
-		log.Fatalf("open shapefile: %v", err)
+	shps := strings.Split(*shpPath, ",")
+	dbfs := strings.Split(*dbfPath, ",")
+	if len(shps) != len(dbfs) {
+		log.Fatalf("-shp and -dbf must have the same number of comma-separated entries (got %d vs %d)", len(shps), len(dbfs))
 	}
-	localities, err := r.ReadAll()
-	r.Close()
-	if err != nil {
-		log.Fatalf("read shapefile: %v", err)
+	var localities []boundary.Locality
+	for i := range shps {
+		shp := strings.TrimSpace(shps[i])
+		dbf := strings.TrimSpace(dbfs[i])
+		r, err := boundary.Open(shp, dbf)
+		if err != nil {
+			log.Fatalf("open shapefile %s: %v", shp, err)
+		}
+		recs, err := r.ReadAll()
+		r.Close()
+		if err != nil {
+			log.Fatalf("read shapefile %s: %v", shp, err)
+		}
+		localities = append(localities, recs...)
+		fmt.Printf("shapefile %s records: %d\n", shp, len(recs))
 	}
-	fmt.Printf("shapefile records: %d\n", len(localities))
+	fmt.Printf("total records: %d\n", len(localities))
 
 	// Gate first, write second: nothing touches the DB until every outline has
 	// passed, so a breach costs a rebuild and not a half-written dataset.

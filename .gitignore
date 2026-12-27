@@ -10,6 +10,9 @@
 /places/server
 /places/loadoscdiff
 /places/buildsuggest
+/places/loadreal
+/places/loadboundary
+/places/verify
 /places/bin/
 /geocoding/augeo
 /geocoding/keygen
