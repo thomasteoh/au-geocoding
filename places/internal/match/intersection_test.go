@@ -54,7 +54,7 @@ func gridDB(t *testing.T) *sql.DB {
 func TestStreetsMeet(t *testing.T) {
 	db := gridDB(t)
 	ctx := context.Background()
-	m, err := StreetsMeet(ctx, NewStreetCache(db), StreetRef{"MAIN", "STREET"}, StreetRef{"HIGH", ""}, "TOWN")
+	m, err := StreetsMeet(ctx, NewStreetCache(db), StreetRef{"MAIN", "STREET"}, StreetRef{"HIGH", ""}, "TOWN", "VIC")
 	if err != nil || m == nil {
 		t.Fatalf("MAIN x HIGH: %+v, %v", m, err)
 	}
@@ -73,8 +73,40 @@ func TestStreetsMeet(t *testing.T) {
 		{StreetRef{"MAIN", ""}, StreetRef{"HIGH", ""}, "ELSEWHERE"},
 		{StreetRef{"MAIN", ""}, StreetRef{"MAIN", ""}, "TOWN"},
 	} {
-		if m, err := StreetsMeet(ctx, NewStreetCache(db), c.a, c.b, c.loc); err != nil || m != nil {
+		if m, err := StreetsMeet(ctx, NewStreetCache(db), c.a, c.b, c.loc, "VIC"); err != nil || m != nil {
 			t.Errorf("%v x %v in %s: %+v, %v; want nil", c.a, c.b, c.loc, m, err)
 		}
+	}
+}
+
+// A same-named locality in another state is a different place: its rows must
+// not reach the fit, and asking for it there finds nothing.
+func TestStreetsMeetKeepsStatesApart(t *testing.T) {
+	db := gridDB(t)
+	ctx := context.Background()
+	if _, err := db.Exec(`INSERT INTO address (gnaf_pid, street_number, street_name, street_type,
+		locality_name, state, postcode, latitude, longitude, confidence, geocode_rel)
+		SELECT 'N' || gnaf_pid, street_number, street_name, street_type, locality_name, 'NSW', '2999',
+			latitude + 4 + 0.3 * (longitude - 145), longitude + 5, 2, 6 FROM address WHERE street_name <> 'PARK'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		state    string
+		lat, lon float64
+	}{{"VIC", -37.80, 145.00}, {"NSW", -33.80, 150.00}} {
+		m, err := StreetsMeet(ctx, NewStreetCache(db), StreetRef{"MAIN", ""}, StreetRef{"HIGH", ""}, "TOWN", c.state)
+		if err != nil || m == nil {
+			t.Fatalf("%s: %+v, %v", c.state, m, err)
+		}
+		if d := HaversineM(m.Lat, m.Lon, c.lat, c.lon); d > 30 || m.State != c.state {
+			t.Errorf("%s: %+v, %.0f m off", c.state, m, d)
+		}
+	}
+	if m, err := StreetsMeet(ctx, NewStreetCache(db), StreetRef{"MAIN", ""}, StreetRef{"HIGH", ""}, "TOWN", "QLD"); err != nil || m != nil {
+		t.Errorf("QLD: %+v, %v; want nil", m, err)
+	}
+	m, err := ResolveCorner(ctx, db, "MAIN", "HIGH")
+	if err != nil || m == nil {
+		t.Errorf("ResolveCorner = %+v, %v", m, err)
 	}
 }

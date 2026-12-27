@@ -165,11 +165,12 @@ func TestParseIntersection(t *testing.T) {
 		{"cnr bourke st & swanston st", Intersection{A: CrossStreet{"BOURKE", "STREET"}, B: CrossStreet{"SWANSTON", "STREET"}}, true},
 		// The geocoder's tokens: "&" and the slash already read as AND.
 		{"cnr smith street and johnston st fitzroy", Intersection{A: CrossStreet{"SMITH", "STREET"}, B: CrossStreet{"JOHNSTON", "STREET"}, Locality: "FITZROY"}, true},
+		// A type on the second street alone is both streets'.
+		{"doncaster and blackburn road", Intersection{A: CrossStreet{"DONCASTER", "ROAD"}, B: CrossStreet{"BLACKBURN", "ROAD"}}, true},
 		// Not intersections.
 		{"36 Collins St Melbourne", Intersection{}, false},
 		{"Bourke and Swanston Melbourne", Intersection{}, false}, // no corner word, no types
-		{"doncaster and blackburn road", Intersection{}, false},
-		{"cnr Bourke and Swanston", Intersection{}, false}, // nothing to place either street by
+		{"cnr Bourke and Swanston", Intersection{}, false},       // nothing to place either street by
 		{"1 Bourke St and 2 Swanston St Melbourne", Intersection{}, false},
 		{"Cnr Bourke St & 12 Swanston St Melbourne", Intersection{}, false},
 	}

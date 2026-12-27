@@ -343,6 +343,38 @@ func Score(q Query, row Candidate) float64 {
 	return total / weightSum
 }
 
+// Unrelated reports a row that shares neither the street nor the place the
+// query names. Generation drops anchors it cannot find, so a street that does
+// not exist in the named place can bring back one that only contains its name:
+// "1 Smith St Sydney NSW 2000" found 1 SYDNEY SMITH DRIVE, PENRITH. Such a row
+// is a wrong answer, not a near one.
+func Unrelated(q Query, row Candidate) bool {
+	street, place := false, false
+	for i, f := range q.Fields {
+		if i >= len(q.Score) {
+			break
+		}
+		switch f {
+		case "street_name":
+			street = true
+			if levenshteinSim(q.Score[i], row.StreetName) >= nearStreetInLocality {
+				return false
+			}
+		case "locality_name":
+			place = true
+			if levenshteinSim(q.Score[i], row.Locality) >= nearStreetInLocality {
+				return false
+			}
+		case "postcode":
+			place = true
+			if q.Score[i] == row.Postcode {
+				return false
+			}
+		}
+	}
+	return street && place
+}
+
 // bestAcrossFields is the fallback: a token's best similarity against all
 // fields, used when the token has no field tag.
 func bestAcrossFields(qt string, row Candidate) float64 {

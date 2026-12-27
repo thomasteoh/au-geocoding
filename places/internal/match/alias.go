@@ -5,7 +5,9 @@ package match
 // address table carries only official names, so an alias is recognised by the
 // parser like any locality, then CanonicalTokens swaps it for the official
 // name before generation. cmd/buildaddr builds the tables, keeping only
-// aliases that are not official names themselves and name one place.
+// aliases that are not official names in their own state and name one place
+// there. An alias can be an official name elsewhere: JOLIMONT is a suburb of
+// Perth, so what it means depends on the query's state.
 
 import (
 	"context"
@@ -21,15 +23,15 @@ type StreetAlias struct {
 }
 
 type aliases struct {
-	aliasLoc    map[string]string        // alias -> official locality
-	streetAlias map[string][]StreetAlias // alias name + "|" + locality -> official streets
-	knownLocs   map[string]bool          // official localities and aliases
+	aliasLoc    map[string]map[string]string // alias -> state -> official locality there
+	streetAlias map[string][]StreetAlias     // alias name + "|" + locality -> official streets
+	knownLocs   map[string]bool              // official localities and aliases
 }
 
 // loadAliases reads alias_locality and alias_street. A dataset built before
 // they existed has no aliases.
 func (fs *FuzzySet) loadAliases(ctx context.Context, db *sql.DB) error {
-	fs.aliasLoc = map[string]string{}
+	fs.aliasLoc = map[string]map[string]string{}
 	fs.streetAlias = map[string][]StreetAlias{}
 	fs.knownLocs = nil
 	var n int
@@ -40,18 +42,21 @@ func (fs *FuzzySet) loadAliases(ctx context.Context, db *sql.DB) error {
 	if n < 2 {
 		return nil
 	}
-	rows, err := db.QueryContext(ctx, `SELECT alias, locality_name FROM alias_locality`)
+	rows, err := db.QueryContext(ctx, `SELECT alias, state, locality_name FROM alias_locality`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
-		var alias, loc string
-		if err := rows.Scan(&alias, &loc); err != nil {
+		var alias, state, loc string
+		if err := rows.Scan(&alias, &state, &loc); err != nil {
 			rows.Close()
 			return err
 		}
-		if !fs.localities[alias] && fs.localities[loc] {
-			fs.aliasLoc[alias] = loc
+		if !fs.localityStates[alias][state] && fs.localities[loc] {
+			if fs.aliasLoc[alias] == nil {
+				fs.aliasLoc[alias] = map[string]string{}
+			}
+			fs.aliasLoc[alias][state] = loc
 		}
 	}
 	rows.Close()
@@ -97,13 +102,22 @@ func (fs *FuzzySet) known() map[string]bool {
 	return fs.localities
 }
 
-// CanonicalLocality returns the official locality an alias stands for, or
-// name unchanged when it is official or unknown.
-func (fs *FuzzySet) CanonicalLocality(name string) string {
-	if fs.localities[name] {
+// CanonicalLocality returns the official locality an alias stands for in
+// state ("" when the query gives none), or name unchanged when it is official
+// there or unknown. With no state, or one that has no such name, an official
+// name anywhere wins, then an alias that means one place in the whole dataset.
+func (fs *FuzzySet) CanonicalLocality(name, state string) string {
+	if fs.localityStates[name][state] {
 		return name
 	}
-	if loc, ok := fs.aliasLoc[name]; ok {
+	byState := fs.aliasLoc[name]
+	if loc, ok := byState[state]; ok {
+		return loc
+	}
+	if fs.localities[name] || len(byState) != 1 {
+		return name
+	}
+	for _, loc := range byState {
 		return loc
 	}
 	return name
@@ -138,8 +152,9 @@ func (fs *FuzzySet) CanonicalStreet(name, streetType, locality string) (StreetAl
 // CanonicalTokens rewrites a tokenised query's locality and street aliases to
 // the official names, in the score tokens and the anchors alike. The slices
 // are copied, not modified. A query whose street is split across several
-// tokens (no street type or locality to place it) is left alone.
-func (fs *FuzzySet) CanonicalTokens(reliable, score, fields []string) ([]string, []string, []string) {
+// tokens (no street type or locality to place it) is left alone. stateHint is
+// the caller's state, used when the query names none.
+func (fs *FuzzySet) CanonicalTokens(reliable, score, fields []string, stateHint string) ([]string, []string, []string) {
 	if fs == nil || (len(fs.aliasLoc) == 0 && len(fs.streetAlias) == 0) {
 		return reliable, score, fields
 	}
@@ -154,6 +169,12 @@ func (fs *FuzzySet) CanonicalTokens(reliable, score, fields []string) ([]string,
 			}
 		}
 	}
+	q := Query{Score: score, Fields: fields}
+	named := q.Field("state")
+	if named == "" {
+		named = stateHint
+	}
+	state := fs.StateOf(named, q.Field("postcode"), q.Field("locality_name"))
 	locality, streetAt, typeAt, streets := "", -1, -1, 0
 	for i, f := range fields {
 		if i >= len(sc) {
@@ -162,7 +183,7 @@ func (fs *FuzzySet) CanonicalTokens(reliable, score, fields []string) ([]string,
 		switch f {
 		case "locality_name":
 			if locality == "" {
-				if c := fs.CanonicalLocality(sc[i]); c != sc[i] {
+				if c := fs.CanonicalLocality(sc[i], state); c != sc[i] {
 					swap(i, c)
 				}
 				locality = sc[i]

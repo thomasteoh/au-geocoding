@@ -36,16 +36,17 @@ func buildAliases(db *sql.Tx) {
 	}
 	if _, err := db.Exec(`
 		INSERT INTO alias_locality (alias, locality_name, state)
-		SELECT alias, MIN(locality_name), MIN(state) FROM (
+		SELECT alias, MIN(locality_name), state FROM (
 			SELECT DISTINCT UPPER(TRIM(la.name)) AS alias, l.locality_name, s.state_abbreviation AS state
 			FROM LOCALITY_ALIAS la
 			JOIN LOCALITY l ON l.locality_pid = la.locality_pid
 			JOIN STATE s ON s.state_pid = l.state_pid
 			WHERE COALESCE(la.date_retired, '') = '' AND COALESCE(l.date_retired, '') = ''
-		)
-		WHERE alias <> '' AND alias NOT IN (SELECT locality_name FROM address)
-			AND locality_name IN (SELECT locality_name FROM address)
-		GROUP BY alias HAVING COUNT(DISTINCT locality_name || '|' || state) = 1`); err != nil {
+		) n
+		WHERE alias <> ''
+			AND NOT EXISTS (SELECT 1 FROM address x WHERE x.locality_name = n.alias AND +x.state = n.state)
+			AND EXISTS (SELECT 1 FROM address x WHERE x.locality_name = n.locality_name AND +x.state = n.state)
+		GROUP BY alias, state HAVING COUNT(DISTINCT locality_name) = 1`); err != nil {
 		log.Fatalf("alias_locality: %v", err)
 	}
 	if _, err := db.Exec(`

@@ -174,7 +174,8 @@ func searchAddress(ctx context.Context, db *sql.DB, query string) SearchResponse
 	if err != nil {
 		return resp
 	}
-	rel, score, fields := sets.fuzzy.CanonicalTokens(normalise.Tokenise(query, 32, sets.localities, sets.fuzzy.NearestLocality))
+	rel, score, fields := normalise.Tokenise(query, 32, sets.localities, sets.fuzzy.NearestLocality)
+	rel, score, fields = sets.fuzzy.CanonicalTokens(rel, score, fields, "")
 	qm := match.Query{Reliable: rel, Score: score, Fields: fields}
 	// The generation cap bounds the scoring scan, not the response: the
 	// address path returns one best match, so it uses the same cap as
@@ -185,6 +186,9 @@ func searchAddress(ctx context.Context, db *sql.DB, query string) SearchResponse
 	var bestC match.Candidate
 	bestScore := -1.0
 	for _, c := range cands {
+		if match.Unrelated(qm, c) {
+			continue
+		}
 		s := match.Score(qm, c)
 		if s > bestScore {
 			bestScore, best, bestC = s, c.PID, c

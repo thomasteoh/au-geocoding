@@ -112,7 +112,8 @@ Mezzanine 570 Lygon St Carlton	570|LYGON|STREET|CARLTON
 # lots with no street number (2 Wellington St, Wallan is also a street number)
 Lot 14 Old Sydney Rd Wallan	|OLD SYDNEY|ROAD|WALLAN|lot 14
 Lot 2 Wellington St Wallan VIC 3756	|WELLINGTON|STREET|WALLAN|lot 2
-# National dataset: the lots don't exist in G-NAF, so the resolver falls back
+# National dataset: the November 2026 G-NAF has these lots at confidence -1 (no
+# contributor lists them any more), which the build drops, so the resolver falls back
 # to the nearest street-number row (the golden VIC-only expectations assumed
 # the lots existed).
 Lot 12 Ararat St Ballarat Central	1|ARARAT|STREET|BALLARAT CENTRAL|
@@ -154,10 +155,9 @@ coles corner of bourke and swanston streets melbourne	(none)
 # National dataset: every state is covered, so these resolve (or fall back)
 # instead of being refused. They were (out_of_scope) when the dataset was
 # VIC-only; see golden.tsv for the VIC-only expectations.
-# 1 Smith St Sydney: the address doesn't exist in G-NAF (SMITH/SYDNEY absent),
-# so it falls back to the nearest match. High St Richmond NSW: absent, no
-# candidates.
-1 Smith St Sydney NSW 2000	1|SYDNEY SMITH|DRIVE|PENRITH
+# There is no SMITH STREET in SYDNEY and no HIGH STREET in RICHMOND NSW: no
+# answer, rather than a street of a similar name somewhere else.
+1 Smith St Sydney NSW 2000	(none)
 12 George St Parramatta 2150	12|GEORGE|STREET|PARRAMATTA
 Sydney NSW 2000	locality:SYDNEY|NSW
 High St Richmond NSW	(none)
@@ -173,11 +173,15 @@ woolworths near doncaster	(none)
 # G-NAF locality and street aliases answer as the official name. There is no
 # MELBOURNE CBD alias in G-NAF (August 2026); JOLIMONT, BALLARAT and MORELAND
 # are real ones.
-# National dataset: JOLIMONT is a real WA locality (1,491 rows), so the VIC
-# alias JOLIMONT->EAST MELBOURNE was dropped by buildaddr (it keeps only
-# aliases that aren't official locality names). The resolver correctly
-# returns the WA locality.
-Jolimont VIC	locality:JOLIMONT|WA
+# JOLIMONT is a suburb in WA and an alias of EAST MELBOURNE in VIC.
+Jolimont VIC	locality:EAST MELBOURNE|VIC
+Jolimont WA	locality:JOLIMONT|WA
+# Names in several states: the state decides, or the postcode's.
+Richmond NSW	locality:RICHMOND|NSW
+Richmond VIC	locality:RICHMOND|VIC
+Richmond 2753	locality:RICHMOND|NSW
+Red Hill ACT	locality:RED HILL|ACT
+Springfield NSW	locality:SPRINGFIELD|NSW
 211 Wellington Pde Jolimont	211|WELLINGTON|PARADE|EAST MELBOURNE
 Ballarat VIC	locality:BALLARAT CENTRAL|VIC
 Moreland VIC	locality:COBURG|VIC

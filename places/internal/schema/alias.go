@@ -8,9 +8,9 @@ package schema
 // below from them.
 //
 // The serving tables keep only aliases that can change an answer: a live
-// alias whose name is not itself an official name (an alias that is also a
-// real locality or street must not take its place), mapping to exactly one
-// official name (ROSEBUD WEST names parts of three localities, so it names
+// alias whose name is not itself an official name in its state (an alias that
+// is also a real locality or street must not take its place), mapping to
+// exactly one official name there (ROSEBUD WEST names parts of three localities, so it names
 // none of them).
 
 // AliasRawSchemaSQL is the G-NAF alias DDL (create_tables_ansi.sql).
@@ -71,14 +71,16 @@ DROP TABLE IF EXISTS ADDRESS_ALIAS_TYPE_AUT;
 // table names ignore case, so these must not be named locality_alias or
 // street_alias: dropping one would drop G-NAF's raw table of that name.
 //
-//   - alias_locality: alias -> the official locality_name it stands for.
+//   - alias_locality: alias and state -> the official locality_name it stands
+//     for there.
 //   - alias_street: an alias street name (and type) in a locality -> the
 //     official street name and type there.
 const AliasSchemaSQL = `
 CREATE TABLE IF NOT EXISTS alias_locality (
-  alias         TEXT PRIMARY KEY,   -- upper case, as G-NAF spells it
+  alias         TEXT NOT NULL,      -- upper case, as G-NAF spells it
   locality_name TEXT NOT NULL,      -- the official name, as in address.locality_name
-  state         TEXT NOT NULL
+  state         TEXT NOT NULL,
+  PRIMARY KEY (alias, state)
 );
 CREATE TABLE IF NOT EXISTS alias_street (
   alias_name    TEXT NOT NULL,

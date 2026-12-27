@@ -163,7 +163,7 @@ func resolveAddress(ctx context.Context, db *sql.DB, req contract.ResolveRequest
 		text = contractText(req.Generate, req.Score)
 		rel, score, fields = normalise.Tokenise(text, maxTokens, sets.localities, sets.fuzzy.NearestLocality)
 	}
-	rel, score, fields = sets.fuzzy.CanonicalTokens(rel, score, fields) // aliases -> official names
+	rel, score, fields = sets.fuzzy.CanonicalTokens(rel, score, fields, req.State) // aliases -> official names
 	qm := match.Query{Reliable: rel, Score: score, Fields: fields}
 	limit := req.Limit
 	if limit <= 0 {
@@ -181,6 +181,8 @@ func resolveAddress(ctx context.Context, db *sql.DB, req contract.ResolveRequest
 	if outOfScope(sets, state, qm.Field("postcode"), qm.Field("locality_name")) {
 		return contract.ResolveResponse{}, &resolveError{errOutOfScope}
 	}
+	// From here state is the one that decides between same-named localities.
+	state = sets.fuzzy.StateOf(state, qm.Field("postcode"), qm.Field("locality_name"))
 	// A postal box with no street address beside it has no G-NAF row: answer
 	// at the locality or postcode it is addressed to, marked as a postal box.
 	number := qm.Field("street_number")
@@ -188,13 +190,13 @@ func resolveAddress(ctx context.Context, db *sql.DB, req contract.ResolveRequest
 		number = qm.Field("lot_number") // a lot stands in for the number
 	}
 	if box := qm.Field("postal_delivery"); box != "" && number == "" {
-		return resolvePostal(ctx, db, sets, qm, box, limit)
+		return resolvePostal(ctx, db, sets, qm, box, state, limit)
 	}
 	// Two streets that meet ("cnr Bourke St & Swanston St Melbourne"). Text
 	// that only looks like one falls through to the readings below.
 	if number == "" && text != "" {
 		if ix, ok := normalise.ParseIntersection(text, maxTokens, sets.localities, sets.fuzzy.NearestLocality); ok {
-			resp, err := resolveIntersection(ctx, db, sets, ix, limit)
+			resp, err := resolveIntersection(ctx, db, sets, ix, state, limit)
 			if err != nil || len(resp.Candidates) > 0 {
 				return resp, err
 			}
@@ -203,7 +205,7 @@ func resolveAddress(ctx context.Context, db *sql.DB, req contract.ResolveRequest
 	// No street number, or no street: answer at street, locality or postcode
 	// precision, or not at all.
 	if number == "" || qm.Field("street_name") == "" {
-		return resolveCoarse(ctx, db, sets, qm, limit)
+		return resolveCoarse(ctx, db, sets, qm, state, limit)
 	}
 	cands, _ := match.Generate(ctx, db, qm, sets.fuzzy, generateCap)
 
@@ -215,8 +217,19 @@ func resolveAddress(ctx context.Context, db *sql.DB, req contract.ResolveRequest
 	// Rank by score, apply the caller's limit AFTER ordering (contract.md).
 	scored := make([]scoredCandidate, 0, len(cands))
 	for _, c := range cands {
+		if match.Unrelated(qm, c) {
+			continue
+		}
 		sc := match.Score(qm, c)
+		// The state was only a hint or a postcode, so Score has not seen it:
+		// a row in another state must not tie with the same address in this one.
+		if state != "" && c.State != state && qm.Field("state") == "" {
+			sc *= otherStateScore
+		}
 		scored = append(scored, scoredCandidate{c: c, s: sc})
+	}
+	if len(scored) == 0 {
+		return resp, &resolveError{errNoCandidates}
 	}
 	sortScored(scored)
 	if len(scored) > limit {

@@ -34,7 +34,9 @@ CREATE TABLE IF NOT EXISTS address (
 CREATE INDEX IF NOT EXISTS idx_addr_locality ON address(locality_name);
 CREATE INDEX IF NOT EXISTS idx_addr_state     ON address(state);
 CREATE INDEX IF NOT EXISTS idx_addr_postcode ON address(postcode);
-CREATE INDEX IF NOT EXISTS idx_addr_street    ON address(street_name);
+-- Covers the street-corner and lookup-set queries, which read every address of
+-- a street name.
+CREATE INDEX IF NOT EXISTS idx_addr_street    ON address(street_name, state, locality_name, street_type, postcode, latitude, longitude);
 
 -- Trigram index for candidate generation. SQLite's FTS5 trigram tokenizer is
 -- the generation mechanism; the design verifies it works in modernc.

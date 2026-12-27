@@ -34,7 +34,7 @@ func TestUnitAndLevel(t *testing.T) {
 func TestPostcodePointInsideArea(t *testing.T) {
 	db := fixtureDB(t, "../../testdata/golden_fixture.tsv.gz")
 	ctx := context.Background()
-	cands, err := postcodeLevel(ctx, db, "3551")
+	cands, err := postcodeLevel(ctx, db, "3551", "")
 	if err != nil || len(cands) == 0 {
 		t.Fatalf("postcodeLevel: %v %v", cands, err)
 	}

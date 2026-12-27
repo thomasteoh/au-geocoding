@@ -84,7 +84,8 @@ func main() {
 		if *limit > 0 && i >= *limit {
 			break
 		}
-		rel, score, fields := fs.CanonicalTokens(normalise.Tokenise(q.text, 32, fs.Localities(), fs.NearestLocality))
+		rel, score, fields := normalise.Tokenise(q.text, 32, fs.Localities(), fs.NearestLocality)
+		rel, score, fields = fs.CanonicalTokens(rel, score, fields, "")
 		qm := match.Query{Reliable: rel, Score: score, Fields: fields}
 		start := time.Now()
 		cands, err := match.Generate(ctx, db, qm, fs, *capN)
