@@ -34,6 +34,7 @@ import (
 func main() {
 	dbPath := flag.String("db", "data/vic.db", "dataset to verify")
 	outPath := flag.String("out", "", "verify report output (default: <db>.verify.json)")
+	partial := flag.Bool("partial", false, "pass a dataset whose POIs or boundaries are not loaded yet (a build in progress, not one to serve)")
 	flag.Parse()
 
 	if *outPath == "" {
@@ -64,11 +65,13 @@ func main() {
 		// Check the table exists first.
 		var exists string
 		if err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, tbl).Scan(&exists); err != nil {
-			// poi_trgm comes from cmd/loadoscdiff (OSM POI), which is a separate
-			// loader from the G-NAF address build. A Step 9 (G-NAF addresses)
-			// build legitimately has no poi_trgm: record it as skipped, never
-			// fail the gate on an absent optional index.
-			report.add("fts5_integrity_"+tbl, true, fmt.Sprintf("absent (not loaded): %v", err))
+			// POIs come from a separate loader, so a build in progress has no
+			// poi_trgm yet; a dataset to serve must.
+			ok := *partial && tbl == "poi_trgm"
+			report.add("fts5_integrity_"+tbl, ok, fmt.Sprintf("absent (not loaded): %v", err))
+			if !ok {
+				report.OK = false
+			}
 			continue
 		}
 		// Invoke the integrity check. The FTS5 integrity-check validates the
@@ -86,10 +89,8 @@ func main() {
 	// Expected counts are state-aware (R1.2): a VIC-only build wants the VIC
 	// count; a full-AU build wants the national count. Derive the address want
 	// from the loaded STATE rows — the G-NAF address count scales with which
-	// states are present. POI and boundary come from separate loaders
-	// (loadoscdiff, loadboundary) and are not part of the G-NAF address build:
-	// their tables are checked only if present, and an absent table is recorded
-	// as skipped rather than failing the gate.
+	// states are present. POIs and boundaries come from separate loaders; their
+	// counts are known for Victoria and for the whole country (see layerWant).
 	states, err := loadedStates(db)
 	if err != nil {
 		log.Fatalf("derive states: %v", err)
@@ -103,16 +104,25 @@ func main() {
 	if addressWant == 0 {
 		addressWant = 4184145
 	}
-	counts := map[string]int64{
-		"address":  addressWant,
-		"poi":      222016,
-		"boundary": 15669,
+	counts := map[string]int64{"address": addressWant}
+	for tbl, n := range layerWant(states) {
+		counts[tbl] = n
 	}
 	for tbl, want := range counts {
 		var n int64
 		if err := db.QueryRow(`SELECT count(*) FROM ` + tbl).Scan(&n); err != nil {
-			report.add("rowcount_"+tbl, false, fmt.Sprintf("table absent: %v", err))
-			report.OK = false
+			ok := *partial && tbl != "address"
+			report.add("rowcount_"+tbl, ok, fmt.Sprintf("table absent: %v", err))
+			if !ok {
+				report.OK = false
+			}
+			continue
+		}
+		if want == 0 { // no known count for this set of states
+			report.add("rowcount_"+tbl, n > 0, fmt.Sprintf("rows=%d (no expected count for %v)", n, states))
+			if n == 0 {
+				report.OK = false
+			}
 			continue
 		}
 		// Tolerance ±5% (the build may filter/merge; exact match is not required).
@@ -192,6 +202,19 @@ type checkResult struct {
 
 func (r *verifyReport) add(name string, pass bool, detail string) {
 	r.Checks = append(r.Checks, checkResult{Name: name, Pass: pass, Detail: detail})
+}
+
+// layerWant is the expected POI and boundary counts for a dataset covering
+// states: Victoria's (POIs as cleaned of out-of-region rows on 2026-12-09), the
+// country's (November 2026 build), or 0 for another subset, where any rows do.
+func layerWant(states []string) map[string]int64 {
+	switch {
+	case len(states) == 0, len(states) == 1 && states[0] == "VIC":
+		return map[string]int64{"poi": 62594, "boundary": 2979}
+	case len(states) == len(stateAddressWant):
+		return map[string]int64{"poi": 222016, "boundary": 15787}
+	}
+	return map[string]int64{"poi": 0, "boundary": 0}
 }
 
 // loadedStates returns the G-NAF state abbreviations present in the STATE

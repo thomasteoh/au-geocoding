@@ -54,3 +54,18 @@ func TestSmokeCatchesEmptyReverseIndex(t *testing.T) {
 		t.Errorf("empty addr_rt passed the smoke: %v", err)
 	}
 }
+
+func TestLayerWant(t *testing.T) {
+	all := make([]string, 0, len(stateAddressWant))
+	for st := range stateAddressWant {
+		all = append(all, st)
+	}
+	for _, c := range []struct {
+		states []string
+		poi    int64
+	}{{nil, 62594}, {[]string{"VIC"}, 62594}, {all, 222016}, {[]string{"ACT"}, 0}, {[]string{"NSW", "VIC"}, 0}} {
+		if got := layerWant(c.states)["poi"]; got != c.poi {
+			t.Errorf("%v: poi want %d, expected %d", c.states, got, c.poi)
+		}
+	}
+}

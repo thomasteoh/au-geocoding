@@ -139,7 +139,9 @@ func openServing(ctx context.Context, path string) (db *sql.DB, version string, 
 	// pool opens is read-only, not just the first.
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(4)
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM address`).Scan(&addresses); err != nil {
+	// buildaddr writes address in one pass and nothing deletes from it, so the
+	// last rowid is the row count, without reading 16M index entries.
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(max(rowid), 0) FROM address`).Scan(&addresses); err != nil {
 		return fail(fmt.Errorf("address table: %w", err))
 	}
 	// The version is the dataset's own (written by buildaddr), so what the
