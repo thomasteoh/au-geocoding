@@ -61,12 +61,12 @@ func (l *Ladder) ResolveStructured(ctx context.Context, c contract.AddressCompon
 	state := normalise.Fold(c.State)
 	post := normalise.Fold(c.Postcode)
 
-	kind := contract.KindAddress
 	strategy := StrategyStructured
 	if !c.HasStreet() {
 		// PR-8.4: locality + postcode with no street is a valid coarser query,
-		// not a 400. It resolves at locality level rather than failing.
-		kind = contract.KindLocality
+		// not a 400. It is still an address request: places answers one with
+		// no street at locality or postcode precision, while KindLocality asks
+		// which locality contains a point.
 		strategy = StrategyStructuredLocality
 	}
 
@@ -107,7 +107,7 @@ func (l *Ladder) ResolveStructured(ctx context.Context, c contract.AddressCompon
 		Postcode:     post,
 	}
 	req := contract.ResolveRequest{
-		Kind:       kind,
+		Kind:       contract.KindAddress,
 		Generate:   generate,
 		Score:      score,
 		State:      state,

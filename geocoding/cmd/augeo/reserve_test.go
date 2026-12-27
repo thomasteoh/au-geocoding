@@ -144,6 +144,29 @@ func TestBatchPerItemReservation(t *testing.T) {
 	}
 }
 
+// A batch that runs out of time still delivers what it finished, and charges
+// only for that.
+func TestBatchDeadlineDeliversFinishedItems(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) { c.Batch.Workers = 1; c.Batch.MaxDuration = 1 })
+	h.res.delay = 700 * time.Millisecond
+	k, raw := h.key(publicapi.TierBatch, "batch")
+	br := decodeBatch(t, h.do("/batch", `{"items":[{"query":"1 high st"},{"query":"2 high st"},{"query":"3 high st"}]}`, raw, ""))
+	if br.Items[0].Status != 200 || br.Items[1].Status == 200 || br.Items[2].Status != 504 {
+		t.Errorf("statuses %d %d %d, want 200, an error, 504", br.Items[0].Status, br.Items[1].Status, br.Items[2].Status)
+	}
+	if c := h.res.calls.Load(); c != 2 {
+		t.Errorf("resolver ran %d items, want 2", c)
+	}
+	if used, _ := h.store.UsageToday(usageKey(k)); used != 1 {
+		t.Errorf("charged %d rows, want 1", used)
+	}
+	cfg := config.Config{}
+	cfg.Server.WriteTimeout, cfg.Batch.MaxDuration = 20, 600
+	if w := serverWriteTimeout(cfg); w <= 600*time.Second {
+		t.Errorf("write timeout %v leaves a full-length batch no time to answer", w)
+	}
+}
+
 func TestBatchRejectsEmptyItems(t *testing.T) {
 	h := newHarness(t, nil)
 	h.res.err = contract.ErrNoCandidates // anything that walks would reach the LLM

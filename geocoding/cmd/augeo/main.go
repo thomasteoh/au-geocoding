@@ -226,10 +226,7 @@ func main() {
 	// because ReadHeaderTimeout/ReadTimeout stay short; WriteTimeout only bounds
 	// how long a handler may hold the connection, which the rate limiter + quota
 	// already bound for the batch path.
-	writeTimeout := time.Duration(cfg.Server.WriteTimeout) * time.Second
-	if bd := time.Duration(cfg.Batch.MaxDuration) * time.Second; bd > writeTimeout {
-		writeTimeout = bd
-	}
+	writeTimeout := serverWriteTimeout(cfg)
 
 	srv := &http.Server{
 		Addr:              cfg.Server.Addr,
@@ -629,6 +626,12 @@ func handleBatch(l *ladder.Ladder, store *publicapi.Store, authn *apiauth.Authen
 					bi.Status, bi.Error = status, msg
 					resp.Items[i] = bi
 				}
+				// Out of time: the rest are refused unrun and uncharged, so the
+				// finished items can be sent.
+				if ctx.Err() != nil {
+					fail(http.StatusGatewayTimeout, "batch time limit reached")
+					return
+				}
 				// Per-item validation, the same as the single path: length cap,
 				// then the empty/no-token guard (T1) — an empty item must not
 				// walk the ladder, let alone reach the LLM.
@@ -729,6 +732,17 @@ func handleBatch(l *ladder.Ladder, store *publicapi.Store, authn *apiauth.Authen
 		}
 		writeJSON(w, resp)
 	}
+}
+
+// batchWriteGrace is how long a batch that ran out of time has to send what it
+// finished. With no allowance the connection closed at the same moment the
+// batch did, so the caller was charged and received nothing.
+const batchWriteGrace = 60 * time.Second
+
+// serverWriteTimeout covers the longest response: a whole batch, and sending it.
+func serverWriteTimeout(cfg config.Config) time.Duration {
+	return max(time.Duration(cfg.Server.WriteTimeout)*time.Second,
+		time.Duration(cfg.Batch.MaxDuration)*time.Second+batchWriteGrace)
 }
 
 // batchKinds are the item kinds /batch accepts. /parse is LLM-only and is not

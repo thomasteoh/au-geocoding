@@ -109,8 +109,9 @@ func TestStructuredWithoutStreetResolvesAtLocalityLevel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("locality-only should resolve, got %v", err)
 	}
-	if st.got.Kind != contract.KindLocality {
-		t.Errorf("kind = %v, want KindLocality", st.got.Kind)
+	// KindLocality needs an anchor point, so places refused every such request.
+	if st.got.Kind != contract.KindAddress {
+		t.Errorf("kind = %v, want KindAddress", st.got.Kind)
 	}
 	if res.Strategy != StrategyStructuredLocality {
 		t.Errorf("strategy = %q, want %q", res.Strategy, StrategyStructuredLocality)
