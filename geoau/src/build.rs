@@ -496,11 +496,11 @@ pub fn build(db: &str, out: &Path, release: &str) -> Result<()> {
 
     let mut w = Writer::new(out)?;
     streets.push(Street { first: rows.len() as u32, loc: u32::MAX, ..Default::default() });
-    // Reverse lookup: one entry per distinct point, at the main address there, as a balanced tree.
+    // Reverse lookup: one entry per distinct point, at the main address there, as a balanced tree. Retired addresses are left out.
     let mut pt: Vec<(i32, i32, u8, u32)> = rows
         .iter()
         .enumerate()
-        .filter(|(_, r)| !matches!(GEO[r.3.geo as usize].1, "street" | "suburb"))
+        .filter(|(_, r)| !r.3.retired() && !matches!(GEO[r.3.geo as usize].1, "street" | "suburb"))
         .map(|(i, r)| (r.3.lat, r.3.lon, r.3.flags & (ALIAS | UNIT) | (r.3.num == 0) as u8, i as u32))
         .collect();
     pt.sort_unstable();

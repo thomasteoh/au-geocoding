@@ -20,6 +20,8 @@ Put a proxy with HTTPS in front. geoau believes `X-Forwarded-For` only from a pr
 
 ## Keys
 
+With `--require-key`, API calls need a key and the home page's search box gets 1,000 lookups a day for each IP address (each /64 for IPv6). Without it, anyone can make 10 requests a second, in bursts of 40, with up to 100 rows in a batch.
+
 ```
 geoau key add "Billing system"
 geoau key list

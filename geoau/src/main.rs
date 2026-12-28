@@ -97,8 +97,8 @@ async fn main() -> Result<()> {
             let t = std::time::Instant::now();
             let e = engine(&c.data)?;
             e.d.warm();
-            tracing::info!("{} with {} addresses ready in {:.2}s", e.d.meta.get(0), e.d.addrs.len(), t.elapsed().as_secs_f32());
-            let s = site::Site::new(e.d.addrs.len(), e.d.meta.get(0));
+            tracing::info!("{} with {} addresses ready in {:.2}s", e.d.meta.get(0), e.current, t.elapsed().as_secs_f32());
+            let s = site::Site::new(e.current, e.d.meta.get(0));
             api::serve(api::App::new(e, store::Store::start(&c.db)?, s, !require_key), listen).await
         }
         Cmd::Build { from, out, release } => {

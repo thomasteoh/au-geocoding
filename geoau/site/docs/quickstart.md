@@ -3,7 +3,7 @@
 Send an address as someone typed it. You get back the official address, its coordinates, and how sure geoau is.
 
 ```
-curl "https://HOST/v1/search?q=36+colins+st+melborne"
+curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/search?q=36+colins+st+melborne"
 ```
 
 ```json
@@ -28,7 +28,7 @@ curl "https://HOST/v1/search?q=36+colins+st+melborne"
 }
 ```
 
-You don't need a key to try it.
+You need [a key](/docs/keys) for API calls. To try it without one, use the search box on the [home page](/).
 
 ## Decide what to do with the answer
 
@@ -45,7 +45,7 @@ That's enough for most uses. [Reading a result](/docs/results) covers the rest.
 ## In code
 
 ```js
-const r = await fetch("https://HOST/v1/search?q=" + encodeURIComponent(text));
+const r = await fetch("https://HOST/v1/search?q=" + encodeURIComponent(text), { headers: { Authorization: "Bearer " + KEY } });
 const { results: [best] } = await r.json();
 if (best && ["exact", "high"].includes(best.confidence)) save(best.address, best.location);
 else askTheUser(best);
@@ -53,7 +53,8 @@ else askTheUser(best);
 
 ```python
 import requests
-r = requests.get("https://HOST/v1/search", params={"q": text}).json()
+r = requests.get("https://HOST/v1/search", params={"q": text},
+                 headers={"Authorization": "Bearer " + KEY}).json()
 best = r["results"][0] if r["results"] else None
 ```
 

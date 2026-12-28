@@ -2,7 +2,7 @@
 
 `POST /v1/batch`
 
-Finds up to 100,000 addresses in one request, or 100 without a key.
+Finds up to 100,000 addresses in one request.
 
 ## A spreadsheet
 
@@ -28,7 +28,7 @@ The new columns are `geoau_status`, `geoau_confidence`, `geoau_address`, `geoau_
 Send an array. Each item is a string, or an object with the same fields as [search](/docs/search). Add a `ref` of your own and it comes back with the answer.
 
 ```
-curl -H "Content-Type: application/json" "https://HOST/v1/batch" \
+curl -H "Authorization: Bearer YOUR_KEY" -H "Content-Type: application/json" "https://HOST/v1/batch" \
   -d '["36 Collins St Melbourne", {"ref": 7, "street": "10 Smith St", "suburb": "Collingwood"}]'
 ```
 

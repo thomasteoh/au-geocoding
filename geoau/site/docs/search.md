@@ -33,13 +33,13 @@ It doesn't find businesses or landmarks. "Sydney Opera House" returns nothing.
 ## Separate fields
 
 ```
-curl "https://HOST/v1/search?number=36&street=Collins+St&suburb=Melbourne&state=VIC"
+curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/search?number=36&street=Collins+St&suburb=Melbourne&state=VIC"
 ```
 
 ## Several matches
 
 ```
-curl "https://HOST/v1/search?q=12+main+st"
+curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/search?q=12+main+st"
 ```
 
 The status is `ambiguous` and `results` lists the candidates. Adding a suburb, postcode or state settles it.

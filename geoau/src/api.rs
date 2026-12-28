@@ -5,7 +5,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -27,15 +27,24 @@ pub struct App {
     pub e: Engine,
     pub s: Store,
     pub site: site::Site,
-    limit: Mutex<HashMap<IpAddr, (f64, Instant)>>,
+    limit: Mutex<HashMap<IpAddr, Use>>,
     batches: tokio::sync::Semaphore,
     n: AtomicU64,
     us: AtomicU64,
     open: bool,
 }
+/// What one address has used without a key: burst left, when that was worked out, and the website's searches since `day`.
+struct Use {
+    left: f64,
+    at: Instant,
+    day: Instant,
+    site: u32,
+}
 type S = State<Arc<App>>;
 const PER_SEC: f64 = 10.0;
 const BURST: f64 = 40.0;
+/// Calls a day the website's own search box may make from one address when keys are required.
+const SITE_DAY: u32 = 1000;
 const FREE_ROWS: usize = 100;
 const MAX_ROWS: usize = 100_000;
 
@@ -399,8 +408,13 @@ async fn gate(State(a): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut r: Re
         None => false,
     };
     if !keyed {
-        if !a.open {
-            return Oops(StatusCode::UNAUTHORIZED, "key_required", "This server needs an API key.".into()).into_response();
+        // Browsers set this header and other websites can't. A script can fake it, so the daily count is the real limit.
+        let site = !a.open
+            && r.method() == Method::GET
+            && ["/search", "/suggest", "/reverse"].contains(&r.uri().path())
+            && get("sec-fetch-site").as_deref() == Some("same-origin");
+        if !a.open && !site {
+            return Oops(StatusCode::UNAUTHORIZED, "key_required", "Send an API key. See /docs/keys.".into()).into_response();
         }
         // Only a proxy on this machine may say who the caller is.
         let ip = if peer.ip().is_loopback() {
@@ -408,29 +422,39 @@ async fn gate(State(a): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut r: Re
         } else {
             peer.ip()
         };
-        let wait = {
+        // One IPv6 customer usually holds a whole /64.
+        let ip = match ip {
+            IpAddr::V6(v) => IpAddr::V6((u128::from(v) >> 64 << 64).into()),
+            v => v,
+        };
+        let refused = {
             let mut m = a.limit.lock().unwrap();
             if m.len() > 50_000 {
-                m.retain(|_, v| v.1.elapsed() < Duration::from_secs(60));
+                m.retain(|_, v| v.at.elapsed() < Duration::from_secs(60));
             }
-            let v = m.entry(ip).or_insert((BURST, t));
-            v.0 = (v.0 + t.saturating_duration_since(v.1).as_secs_f64() * PER_SEC).min(BURST);
-            v.1 = t;
-            if v.0 >= 1.0 {
-                v.0 -= 1.0;
-                false
+            let v = m.entry(ip).or_insert(Use { left: BURST, at: t, day: t, site: 0 });
+            v.left = (v.left + t.saturating_duration_since(v.at).as_secs_f64() * PER_SEC).min(BURST);
+            v.at = t;
+            let day = t.saturating_duration_since(v.day).as_secs();
+            if day >= 86_400 {
+                (v.day, v.site) = (t, 0);
+            }
+            if site && v.site >= SITE_DAY {
+                Some((
+                    86_400u64.saturating_sub(day),
+                    "You've used today's free searches on this site. Use the API with a key, or come back tomorrow.".into(),
+                ))
+            } else if v.left < 1.0 {
+                Some((1, format!("Without a key the limit is {PER_SEC} requests a second. Wait a second and retry.")))
             } else {
-                true
+                v.left -= 1.0;
+                v.site += site as u32;
+                None
             }
         };
-        if wait {
-            let mut r = Oops(
-                StatusCode::TOO_MANY_REQUESTS,
-                "slow_down",
-                format!("Without a key the limit is {PER_SEC} requests a second. Wait a second and retry."),
-            )
-            .into_response();
-            r.headers_mut().insert("retry-after", HeaderValue::from_static("1"));
+        if let Some((secs, why)) = refused {
+            let mut r = Oops(StatusCode::TOO_MANY_REQUESTS, "slow_down", why).into_response();
+            r.headers_mut().insert("retry-after", HeaderValue::from(secs));
             return r;
         }
     }
@@ -461,7 +485,7 @@ pub fn router(a: Arc<App>) -> Router {
         .nest("/v1", api)
         .route(
             "/healthz",
-            get(|State(a): S| async move { Json(json!({ "status": "ok", "data": a.e.d.meta.get(0), "addresses": a.e.d.addrs.len() })) }),
+            get(|State(a): S| async move { Json(json!({ "status": "ok", "data": a.e.d.meta.get(0), "addresses": a.e.current })) }),
         )
         .route(
             "/metrics",

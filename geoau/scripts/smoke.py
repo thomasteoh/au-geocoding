@@ -33,6 +33,8 @@ s, d = call("/v1/reverse", lat=-37.8136295, lon=144.9720833, limit=3); check("re
 s, d = call("/v1/reverse", lat=-29.033, lon=167.95); check("Norfolk Island", d["results"] and first(d)["parts"]["state"] == "OT", d)
 s, d = call("/v1/reverse", lat=0, lon=0); check("reverse at sea", s == 200 and d["status"] == "not_found", d)
 s, d = call("/v1/address/gavic721913225"); check("by id", s == 200 and d["parts"]["number"] == "36", d)
+s, d = call("/v1/search", q="93 Hannan Cres Ainslie ACT"); check("retired", first(d).get("retired") and first(d)["confidence"] == "medium" and first(d)["notes"], d)
+s, d = call("/v1/suggest", q="93 hannan cres ainslie"); check("retired not suggested", not any(r.get("retired") for r in d["results"]), d)
 s, d = call("/v1/address/GAVIC000000000"); check("unknown id", s == 404, d)
 s, d = call("/v1/suburbs", q="3121"); check("postcode's suburbs", {r["parts"]["suburb"] for r in d["results"]} >= {"Richmond", "Cremorne", "Burnley"}, d)
 s, d = call("/v1/suburbs", q="richmond", state="Victoria"); check("suburb in state", first(d)["address"] == "Richmond VIC 3121", d)
@@ -42,7 +44,15 @@ s, d = call("/v1/batch", "\ufeffName,Address,Suburb,Postcode\nA,\"36 Collins St\
 check("csv", len(L) == 4 and L[0].endswith("geoau_notes") and "exact" in L[1] and "VIC 3000" in L[1] and len(W) == 1, d)
 check("csv without address", call("/v1/batch", "a,b\n1,2\n", "text/csv")[0] == 400)
 check("bad json", call("/v1/batch", "{")[0] == 400)
-check("too many rows without a key", call("/v1/batch", json.dumps(["x"] * 101), key=None)[0] == 413)
+need = call("/v1/search", key=None, q="x")[0] == 401
+check("rows without a key", call("/v1/batch", json.dumps(["x"] * 101), key=None)[0] == (401 if need else 413))
+if need:
+    def site(p, how="same-origin", **q):
+        u = B + p + "?" + urllib.parse.urlencode(q)
+        try: return urllib.request.urlopen(urllib.request.Request(u, headers={"Sec-Fetch-Site": how})).status
+        except urllib.error.HTTPError as e: return e.code
+    check("site search", site("/v1/search", q="36 Collins St Melbourne") == 200); check("site suggest", site("/v1/suggest", q="36 coll") == 200)
+    check("site only", site("/v1/suburbs", q="3121") == 401 and site("/v1/search", "cross-site", q="x") == 401)
 check("bad key", call("/v1/search", key="nope", q="x")[0] == 401)
 check("feedback", call("/v1/feedback", json.dumps({"query": "smoke test", "expected": "ok"}))[0] == 202)
 check("no such endpoint", call("/v1/nope")[0] == 404)
@@ -53,6 +63,6 @@ while todo:
     p = todo.pop(); seen.add(p); s, t = call(p); check("page " + p, s == 200, s)
     if isinstance(t, str): check("placeholders " + p, "{{" not in t, p); todo |= {h for h in re.findall(r'href="(/[^"#]*)"', t)} - seen
 print(f"{len(seen)} pages and files linked"); 
-if KEY:
+if KEY and not need:
     time.sleep(1); t = time.time(); s = [call("/v1/search", key=None, q="x")[0] for _ in range(120)]; check("rate limit", 429 in s, s)
 print("all passed" if not fails else f"{fails} failed"); sys.exit(bool(fails))

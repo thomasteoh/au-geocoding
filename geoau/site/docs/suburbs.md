@@ -11,8 +11,8 @@ Lists suburbs by name, by the start of a name, or by postcode.
 | `limit` | The most results, 1 to 500. The default is 50. |
 
 ```
-curl "https://HOST/v1/suburbs?q=3121"
-curl "https://HOST/v1/suburbs?q=richmond&state=VIC"
+curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/suburbs?q=3121"
+curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/suburbs?q=richmond&state=VIC"
 ```
 
 A suburb with more than one postcode appears once for each. Whole-name matches come first, then the largest suburbs.
@@ -20,7 +20,7 @@ A suburb with more than one postcode appears once for each. Whole-name matches c
 To check that a suburb, state and postcode belong together, send them to [search](/docs/search) and read `match`.
 
 ```
-curl "https://HOST/v1/search?suburb=Richmond&state=VIC&postcode=3000"
+curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/search?suburb=Richmond&state=VIC&postcode=3000"
 ```
 
 ## Postcodes for PO boxes

@@ -11,7 +11,6 @@
   }
  ],
  "security": [
-  {},
   {
    "bearer": []
   },
@@ -710,6 +709,10 @@
      },
      "main_address_id": {
       "type": "string"
+     },
+     "retired": {
+      "type": "boolean",
+      "description": "Present and true when no data supplier lists the address any more"
      },
      "bounds": {
       "type": "array",

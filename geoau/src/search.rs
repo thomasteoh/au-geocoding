@@ -6,6 +6,7 @@ use crate::{
     reverse::{M_PER_UNIT, Near},
     text::*,
 };
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 
@@ -13,6 +14,8 @@ pub struct Engine {
     pub d: Data,
     abbr: FxHashMap<&'static str, u16>,
     loc_letters: Vec<u32>,
+    /// Addresses in current use, which leaves out the retired ones.
+    pub current: usize,
 }
 /// Which letters a name has. Names whose letters differ too much cannot be two edits apart.
 fn letters(s: &str) -> u32 {
@@ -142,6 +145,8 @@ pub struct Place {
     pub parcel: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_address_id: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub retired: bool,
 }
 #[derive(Serialize, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -156,6 +161,7 @@ pub struct Answer {
     pub results: Vec<Place>,
 }
 
+const RETIRED: &str = "Retired: no data supplier lists this address any more";
 const UNIT_WORDS: &[&str] = &[
     "UNIT",
     "U",
@@ -396,7 +402,8 @@ impl Engine {
             }
         }
         let loc_letters = (0..d.loc_names.len() as u32).map(|i| letters(d.loc_names.get(i))).collect();
-        Self { d, abbr, loc_letters }
+        let current = d.addrs.par_iter().filter(|a| !a.retired()).count();
+        Self { d, abbr, loc_letters, current }
     }
     fn ext(&self, a: &Addr) -> Ext<'static> {
         if a.ext == 0 { Ext(vec![]) } else { Ext(self.d.ext.get(a.ext).split('\t').collect()) }
@@ -646,6 +653,10 @@ impl Engine {
             }
             if x.flags & ALIAS > 0 {
                 p += 0.2;
+            }
+            // More than any tie-break above, so a current address at the same number wins.
+            if x.retired() {
+                p += 0.6;
             }
             if pc.is_some_and(|c| c != x.pc) {
                 p += 0.3;
@@ -1028,6 +1039,9 @@ impl Engine {
                 if ambiguous && x.pen < first.pen + 4.0 {
                     k = Confidence::Low;
                 }
+                if p.retired && matches!(k, Confidence::Exact | Confidence::High) {
+                    k = Confidence::Medium;
+                }
                 p.confidence = Some(k);
                 p
             })
@@ -1046,7 +1060,11 @@ impl Engine {
                 // the building, not whichever unit happens to be first
                 let mut p = self.address(a);
                 let x = &d.addrs[a as usize];
-                let n = d.houses(c.street).iter().filter(|y| y.num == x.num && y.last == x.last && y.flat > 0).count();
+                let n = d
+                    .houses(c.street)
+                    .iter()
+                    .filter(|y| y.num == x.num && y.last == x.last && y.flat > 0 && y.retired() == x.retired())
+                    .count();
                 p.id = None;
                 p.parcel = None;
                 p.main_address_id = None;
@@ -1077,6 +1095,9 @@ impl Engine {
         }
         let m = &c.m;
         let sub = p.parts.suburb.clone();
+        if p.retired {
+            notes.push(RETIRED.into());
+        }
         if h.po_box {
             notes.push("PO boxes have no street location, so this is the area".into());
         }
@@ -1201,6 +1222,7 @@ impl Engine {
             bounds: None,
             parcel: None,
             main_address_id: None,
+            retired: false,
         }
     }
     pub fn address(&self, i: u32) -> Place {
@@ -1241,6 +1263,10 @@ impl Engine {
         o.parcel = Some(d.parcel.get(i).to_string()).filter(|x| !x.is_empty());
         if let Ok(k) = d.alias_of.binary_search_by_key(&i, |x| x[0]) {
             o.main_address_id = Some(Self::id_text(&d.addrs[d.alias_of[k][1] as usize]));
+        }
+        if a.retired() {
+            o.retired = true;
+            o.notes.push(RETIRED.into());
         }
         o
     }
@@ -1574,7 +1600,8 @@ impl Engine {
                     o.push(self.suburb(r & 0x7fff_ffff));
                 }
             } else if h.numbered() {
-                if let Some((at, hp, nm, um)) = self.house(r, &h, None) {
+                let live = |at: &At| !matches!(at, At::Addr(a) | At::Building(a) if d.addrs[*a as usize].retired());
+                if let Some((at, hp, nm, um)) = self.house(r, &h, None).filter(|x| live(&x.0)) {
                     // Exact numbers first. A range like 8-14 fills any gaps, unless it is on the other side of the road.
                     let to = if nm == M::Exact { &mut o } else { &mut ranged };
                     if hp < 9.0 && to.len() < limit {
@@ -1600,7 +1627,7 @@ impl Engine {
         }
         if o.is_empty() {
             o = self.search(q, limit).results;
-            o.retain(|p| p.matched.as_ref().is_none_or(|m| m.street != Some(M::NotFound)));
+            o.retain(|p| !p.retired && p.matched.as_ref().is_none_or(|m| m.street != Some(M::NotFound)));
             if o.is_empty() {
                 o = spare.into_iter().map(|s| self.street(s)).collect();
             }

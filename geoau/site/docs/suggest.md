@@ -10,7 +10,7 @@ Suggests complete addresses as someone types. Send the text on each keystroke, a
 | `limit` | The most suggestions, 1 to 20. The default is 6. |
 
 ```
-curl "https://HOST/v1/suggest?q=10+smith+st+coll"
+curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/suggest?q=10+smith+st+coll"
 ```
 
 Each suggestion is a full result, with coordinates and `parts`. You don't need a second call when the user picks one.
@@ -21,6 +21,8 @@ Suggestions have no `confidence`, because the text isn't finished. If someone ig
 
 ## Add it to a form
 
+Here `/address-suggestions` is a path on your own server that adds your key and passes the request on to `/v1/suggest`. A key in the page itself would be public.
+
 ```html
 <input id="address" list="found" autocomplete="off">
 <datalist id="found"></datalist>
@@ -30,7 +32,7 @@ Suggestions have no `confidence`, because the text isn't finished. If someone ig
   box.addEventListener("input", async () => {
     if (box.value.length < 3) return;
     const mine = ++turn;
-    const r = await fetch("https://HOST/v1/suggest?q=" + encodeURIComponent(box.value));
+    const r = await fetch("/address-suggestions?q=" + encodeURIComponent(box.value));
     const { results } = await r.json();
     if (mine !== turn) return; // a newer keystroke has already answered
     found.replaceChildren(...results.map(p => new Option(p.address, p.address)));

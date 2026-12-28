@@ -15,6 +15,7 @@ Every endpoint describes a place the same way.
 | `parts` | The address in pieces, for filling in a form. |
 | `parcel` | The land parcel id, where G-NAF has one. |
 | `main_address_id` | Set when this is a second address for a property. It is the id of the main one. |
+| `retired` | `true` when no data supplier lists the address any more. Left out otherwise. |
 | `bounds` | For suburbs, `[west, south, east, north]` around its addresses. |
 | `distance_m` | For reverse lookups, metres from your point. |
 
@@ -38,6 +39,10 @@ All three come back as HTTP 200, because the request itself worked.
 | `low` | The house number or street wasn't found, or several places fit. |
 
 A house number that doesn't exist returns the street with `low` confidence. geoau never swaps in a different house.
+
+## Retired addresses
+
+G-NAF keeps an address after its suppliers stop listing it, often because the building was knocked down, or the block was split or renumbered. About 1 million of its records are like this. geoau finds them, because old records still use them, but adds `"retired": true` and a note, and never rates them above `medium`. If a current address has the same number, you get that one. Autocomplete and reverse lookup leave retired addresses out.
 
 ## Match
 

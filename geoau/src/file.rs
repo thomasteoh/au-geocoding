@@ -357,3 +357,10 @@ impl Data {
         &self.keys[self.key_at[l as usize] as usize..self.key_at[l as usize + 1] as usize]
     }
 }
+
+impl Addr {
+    /// No data supplier lists this address any more. G-NAF calls it retired and keeps the record.
+    pub fn retired(&self) -> bool {
+        self.flags >> 6 == 0
+    }
+}

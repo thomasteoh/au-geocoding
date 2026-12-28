@@ -1,11 +1,8 @@
 # Keys and limits
 
-You can call the API without a key, for trying it out and for light use. A key removes the rate limit.
+Every API call needs a key. There's no set limit on requests, and one batch can hold 100,000 rows.
 
-| | No key | With a key |
-|---|---|---|
-| Requests | 10 a second, with bursts of 40 | No set limit |
-| Rows in a batch | 100 | 100,000 |
+The search box on the home page works without one, up to 1,000 lookups a day from each network. Each pause in typing counts as a lookup.
 
 Ask whoever runs this server for a key, then send it as a header.
 
@@ -15,4 +12,6 @@ curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/search?q=36+collins+st
 
 `X-API-Key: YOUR_KEY` works too, and so does `?key=YOUR_KEY`. A key in a URL ends up in browser history and server logs, so use a header where you can.
 
-Over the limit you get HTTP 429 and a `Retry-After` header. A revoked key stops working within five seconds.
+Don't put a key in a web page or an app, where anyone can read it. Call geoau from your own server instead.
+
+A revoked key stops working within five seconds.

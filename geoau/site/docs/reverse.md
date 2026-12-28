@@ -12,9 +12,9 @@ Finds the addresses closest to a point.
 | `format` | `json` or `geojson`. |
 
 ```
-curl "https://HOST/v1/reverse?lat=-37.8136&lon=144.9721&limit=3"
+curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/reverse?lat=-37.8136&lon=144.9721&limit=3"
 ```
 
 `distance_m` is the straight line to the address point. That point is usually in the middle of the property, so the nearest address can be across the road from someone standing at a boundary.
 
-Units at the same point count as one result. Addresses that G-NAF places only at a street or suburb are left out, since their points say nothing about where they are.
+Units at the same point count as one result. [Retired addresses](/docs/results) are left out. Addresses that G-NAF places only at a street or suburb are left out, since their points say nothing about where they are.

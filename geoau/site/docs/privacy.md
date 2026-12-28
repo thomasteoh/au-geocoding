@@ -13,7 +13,7 @@ These records don't include your IP address, your key or the time of day. Search
 An address can still identify someone. Add `log=false` to a search to leave it out.
 
 ```
-curl "https://HOST/v1/search?q=12+smith+st+nowhere&log=false"
+curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/search?q=12+smith+st+nowhere&log=false"
 ```
 
 Batches follow the same rules and don't have the `log` option yet.

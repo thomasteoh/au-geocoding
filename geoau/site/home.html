@@ -11,7 +11,7 @@
 </section>
 <section class="call">
 <div><h2>One call does it</h2><p>Send whatever your users type. geoau searches {{count}} addresses and tells you what it matched, what it changed, and how sure it is.</p><p><a class="go" href="/docs/quickstart">Read the quickstart</a></p></div>
-<div class="code"><pre><code id="curl">curl "https://<span class="host"></span>/v1/search?q=36+colins+st+melborne"</code></pre><button type="button" data-copy="#curl">Copy</button></div>
+<div class="code"><pre><code id="curl">curl -H "Authorization: Bearer YOUR_KEY" "https://<span class="host"></span>/v1/search?q=36+colins+st+melborne"</code></pre><button type="button" data-copy="#curl">Copy</button></div>
 </section>
 <section class="three">
 <div><h2>It says when it isn't sure</h2><p>There are many places called 12 Main Street. geoau answers <code>ambiguous</code> and lists them. If a house number doesn't exist, you get the street, marked <code>low</code>, and never a different house.</p></div>

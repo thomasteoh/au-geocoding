@@ -72,12 +72,13 @@ Mapping costs almost nothing. The operating system can drop pages under pressure
 | | Older system | geoau |
 |---|---|---|
 | Data on disk | 13.1 GB | 1.1 GB |
-| Addresses | 15.98 million | 17.04 million |
+| Current addresses | 15.98 million | 15.98 million |
+| Retired addresses, marked as retired | none | 1.06 million |
 | Searches a second | about 25 | about 22,000 over HTTP |
 | Search time, p50 and p99 | 101 and 1,176 ms | 0.6 and 1.4 ms |
 | Right within 50 m, same 1,012 queries | 94.6% | 98.6% |
 
-The older system had dropped 1.06 million G-NAF addresses.
+The older system leaves out the 1.06 million addresses G-NAF has retired. geoau finds them and marks them as retired.
 
 `geoau check --sample 10000` ran 120,000 searches in 12 styles, including misspellings, missing parts and wrong postcodes. The first answer was right for 99.83%. One answer was marked `exact` or `high` and was wrong, where the misspelling made another real street name.
 
