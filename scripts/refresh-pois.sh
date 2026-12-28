@@ -10,7 +10,8 @@
 # DATA_DIR holds current.db, a symlink to the served file, which the server is
 # started with. BIN_DIR holds loadoscdiff, oscchain, verify and activate.
 # AUGEO_CTRL_TOKEN must be set; CTRL_URL defaults to the local service. The new
-# file and the one it replaces are kept; delete older ones by hand.
+# file and the two before it are kept, for rollback; older national-DATE.db files
+# are deleted once the new one is being served.
 set -euo pipefail
 data="$(cd "${1:?usage: refresh-pois.sh DATA_DIR BIN_DIR}" && pwd)"
 bin="$(cd "${2:?usage: refresh-pois.sh DATA_DIR BIN_DIR}" && pwd)"
@@ -22,6 +23,7 @@ flock -n 9 || { echo "another refresh is running"; exit 1; }
 
 served="$(readlink -f "$data/current.db")"
 new="$data/national-$(date +%Y-%m-%d).db"
+[ ! -e "$new" ] || new="$data/national-$(date +%Y-%m-%d-%H%M%S).db" # a second run today
 [ ! -e "$new" ] || { echo "$new already exists"; exit 1; }
 seq_of() { sqlite3 -readonly "file:$1?mode=ro" 'SELECT replication_seq FROM poi_meta WHERE id = 1'; }
 
@@ -38,4 +40,14 @@ fi
 done=1
 ln -sfn "$(basename "$new")" "$data/current.db.tmp"
 mv -T "$data/current.db.tmp" "$data/current.db"
+# Keep the file just replaced and the newest other one. Only files this script
+# names are considered, so any other dataset kept here is left alone.
+spare=1
+for old in $(ls -1t "$data" | grep -E '^national-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]{6})?\.db$'); do
+  old="$data/$old"
+  if [ "$old" = "$new" ] || [ "$old" = "$served" ]; then continue; fi
+  if [ "$spare" -gt 0 ]; then spare=$((spare - 1)); continue; fi
+  rm -f "$old" "$old.verify.json"
+  echo "deleted $(basename "$old")"
+done
 echo "serving $(basename "$new"); previous: $(basename "$served")"
