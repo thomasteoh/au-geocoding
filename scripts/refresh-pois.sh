@@ -29,15 +29,22 @@ seq_of() { sqlite3 -readonly "file:$1?mode=ro" 'SELECT replication_seq FROM poi_
 
 export TMPDIR="$data/.tmp" SQLITE_TMPDIR="$data/.tmp"
 mkdir -p "$TMPDIR"
-trap '[ "${done:-}" ] || rm -f "$new" "$new-journal" "$new.verify.json"' EXIT
-cp --reflink=auto "$served" "$new"
-"$bin/oscchain" -db "$new" -load "$bin/loadoscdiff"
-if [ "$(seq_of "$served")" = "$(seq_of "$new")" ]; then
+# Work under a name no one would serve, so a run killed part way (a reboot)
+# leaves nothing that looks like a finished dataset. The next run starts it over,
+# without the journal: replaying that into a fresh copy would corrupt it.
+work="$data/refresh-staging.db"
+drop_work() { rm -f "$work" "$work-journal" "$work.verify.json"; }
+trap drop_work EXIT
+drop_work
+cp --reflink=auto "$served" "$work"
+"$bin/oscchain" -db "$work" -load "$bin/loadoscdiff"
+if [ "$(seq_of "$served")" = "$(seq_of "$work")" ]; then
   echo "already up to date"; exit 0
 fi
-"$bin/verify" -db "$new"
+"$bin/verify" -db "$work"
+mv "$work.verify.json" "$new.verify.json"
+mv "$work" "$new"
 "$bin/activate" -db "$new" -ctrl "$ctrl"
-done=1
 ln -sfn "$(basename "$new")" "$data/current.db.tmp"
 mv -T "$data/current.db.tmp" "$data/current.db"
 # Keep the file just replaced and the newest other one. Only files this script
