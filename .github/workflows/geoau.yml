@@ -1,0 +1,19 @@
+name: geoau
+on:
+  pull_request:
+    paths: ["geoau/**", ".github/workflows/geoau.yml"]
+  push:
+    branches: [main]
+    paths: ["geoau/**", ".github/workflows/geoau.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: geoau } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked
+      - run: cargo test --locked

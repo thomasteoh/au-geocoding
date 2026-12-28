@@ -1,0 +1,498 @@
+//! The HTTP service.
+use crate::{search::*, site, store::*, text};
+use anyhow::Result;
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use rayon::prelude::*;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
+};
+
+pub struct App {
+    pub e: Engine,
+    pub s: Store,
+    pub site: site::Site,
+    limit: Mutex<HashMap<IpAddr, (f64, Instant)>>,
+    batches: tokio::sync::Semaphore,
+    n: AtomicU64,
+    us: AtomicU64,
+    open: bool,
+}
+type S = State<Arc<App>>;
+const PER_SEC: f64 = 10.0;
+const BURST: f64 = 40.0;
+const FREE_ROWS: usize = 100;
+const MAX_ROWS: usize = 100_000;
+
+pub struct Oops(StatusCode, &'static str, String);
+impl IntoResponse for Oops {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": { "code": self.1, "message": self.2, "docs": "/docs/errors" } }))).into_response()
+    }
+}
+fn bad(m: impl Into<String>) -> Oops {
+    Oops(StatusCode::BAD_REQUEST, "bad_request", m.into())
+}
+type R = Result<Response, Oops>;
+
+/// Unknown parameters are refused, so a typo like `limt=` is an error and not a silent default.
+fn args(
+    q: Result<Query<HashMap<String, String>>, axum::extract::rejection::QueryRejection>,
+    ok: &[&str],
+) -> Result<HashMap<String, String>, Oops> {
+    let mut m = q.map_err(|e| bad(e.body_text()))?.0;
+    m.remove("key");
+    if let Some(k) = m.keys().find(|k| !ok.contains(&k.as_str())) {
+        return Err(bad(format!("Unknown parameter '{k}'. This endpoint takes {}.", ok.join(", "))));
+    }
+    Ok(m)
+}
+fn num<T: std::str::FromStr + PartialOrd + std::fmt::Display>(
+    m: &HashMap<String, String>,
+    k: &str,
+    d: Option<T>,
+    lo: T,
+    hi: T,
+) -> Result<T, Oops> {
+    let Some(v) = m.get(k) else { return d.ok_or_else(|| bad(format!("Missing '{k}'."))) };
+    v.trim().parse::<T>().ok().filter(|x| *x >= lo && *x <= hi).ok_or_else(|| bad(format!("'{k}' must be a number from {lo} to {hi}.")))
+}
+const FIELDS: [&str; 6] = ["unit", "number", "street", "suburb", "state", "postcode"];
+/// One line of text from `q`, or from the separate fields.
+fn line(f: &dyn Fn(&str) -> Option<String>) -> Result<String, Oops> {
+    let g = |k: &str| f(k).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let q = g("q");
+    let parts: Vec<Option<String>> = FIELDS.iter().map(|k| g(k)).collect();
+    let o = match q {
+        Some(q) if parts.iter().all(Option::is_none) => q,
+        Some(_) => return Err(bad("Send either 'q' or separate fields, not both.")),
+        None => {
+            let [u, n, s, l, st, p] = &parts[..] else { unreachable!() };
+            let mut o = String::new();
+            if let Some(u) = u {
+                o.push_str(&if u.contains(' ') { format!("{u}, ") } else { format!("Unit {u}, ") });
+            }
+            for x in [n, s].into_iter().flatten() {
+                o.push_str(x);
+                o.push(' ');
+            }
+            if !o.is_empty() {
+                o.push_str(", ");
+            }
+            for x in [l, st, p].into_iter().flatten() {
+                o.push_str(x);
+                o.push(' ');
+            }
+            o.trim().to_string()
+        }
+    };
+    if o.is_empty() {
+        return Err(bad("Nothing to search for. Send 'q', or some of unit, number, street, suburb, state and postcode."));
+    }
+    if o.len() > 300 {
+        return Err(bad("The query is longer than 300 bytes."));
+    }
+    Ok(o)
+}
+fn geojson(r: &[Place]) -> Value {
+    json!({ "type": "FeatureCollection", "features": r.iter().map(|p| { let mut v = json!(p); v.as_object_mut().unwrap().remove("location"); json!({ "type": "Feature", "geometry": { "type": "Point", "coordinates": [p.location.lon, p.location.lat] }, "properties": v }) }).collect::<Vec<_>>() })
+}
+fn ms(t: Instant) -> f64 {
+    (t.elapsed().as_secs_f64() * 1e6).round() / 1000.0
+}
+
+impl App {
+    pub fn new(e: Engine, s: Store, site: site::Site, open: bool) -> Self {
+        Self {
+            e,
+            s,
+            site,
+            limit: Default::default(),
+            batches: tokio::sync::Semaphore::new(2),
+            n: AtomicU64::new(0),
+            us: AtomicU64::new(0),
+            open,
+        }
+    }
+    fn note(&self, endpoint: &'static str, q: &str, a: &Answer, log: bool) {
+        let (o, hard) = match (a.status, a.results.first().and_then(|p| p.confidence)) {
+            (Status::NotFound, _) => ("not_found", true),
+            (Status::Ambiguous, _) => ("ambiguous", true),
+            (_, Some(Confidence::Low)) => ("low", true),
+            (_, Some(Confidence::Medium)) => ("medium", true),
+            (_, Some(Confidence::High)) => ("high", false),
+            _ => ("exact", false),
+        };
+        self.s.send(Event::Count { endpoint, outcome: o });
+        if hard && log {
+            self.s.send(Event::Hard {
+                query: text::tokens(q, true).join(" "),
+                reason: o,
+                answer: a.results.first().map(|p| p.address.clone()).unwrap_or_default(),
+            });
+        }
+    }
+}
+
+async fn search(State(a): S, q: Result<Query<HashMap<String, String>>, axum::extract::rejection::QueryRejection>) -> R {
+    let t = Instant::now();
+    let m = args(q, &["q", "unit", "number", "street", "suburb", "state", "postcode", "limit", "format", "log"])?;
+    let line = line(&|k| m.get(k).cloned())?;
+    let n = num(&m, "limit", Some(5usize), 1, 20)?;
+    let r = a.e.search(&line, n);
+    a.note("search", &line, &r, m.get("log").is_none_or(|x| x != "false"));
+    match m.get("format").map(String::as_str) {
+        None | Some("json") => {}
+        Some("geojson") => return Ok(Json(geojson(&r.results)).into_response()),
+        Some(x) => return Err(bad(format!("Unknown format '{x}'. Use json or geojson."))),
+    }
+    Ok(Json(json!({ "query": line, "status": r.status, "results": r.results, "took_ms": ms(t) })).into_response())
+}
+async fn suggest(State(a): S, q: Result<Query<HashMap<String, String>>, axum::extract::rejection::QueryRejection>) -> R {
+    let t = Instant::now();
+    let m = args(q, &["q", "limit"])?;
+    let q = m.get("q").map(|s| s.trim()).unwrap_or("");
+    if q.len() > 300 {
+        return Err(bad("The query is longer than 300 bytes."));
+    }
+    let r = if q.is_empty() { vec![] } else { a.e.suggest(q, num(&m, "limit", Some(6usize), 1, 20)?) };
+    a.s.send(Event::Count { endpoint: "suggest", outcome: if r.is_empty() { "not_found" } else { "ok" } });
+    Ok(Json(json!({ "query": q, "results": r, "took_ms": ms(t) })).into_response())
+}
+async fn reverse(State(a): S, q: Result<Query<HashMap<String, String>>, axum::extract::rejection::QueryRejection>) -> R {
+    let t = Instant::now();
+    let m = args(q, &["lat", "lon", "limit", "radius", "format"])?;
+    let (la, lo) = (num(&m, "lat", None, -90.0, 90.0)?, num(&m, "lon", None, -180.0, 180.0)?);
+    let n = num(&m, "limit", Some(1usize), 1, 50)?;
+    let d = num(&m, "radius", Some(1000.0), 1.0, 100_000.0)?;
+    let r = a.e.reverse(la, lo, n, d);
+    a.s.send(Event::Count { endpoint: "reverse", outcome: if r.is_empty() { "not_found" } else { "ok" } });
+    match m.get("format").map(String::as_str) {
+        None | Some("json") => {}
+        Some("geojson") => return Ok(Json(geojson(&r)).into_response()),
+        Some(x) => return Err(bad(format!("Unknown format '{x}'. Use json or geojson."))),
+    }
+    Ok(Json(json!({ "status": if r.is_empty() { Status::NotFound } else { Status::Ok }, "results": r, "took_ms": ms(t) })).into_response())
+}
+async fn address(State(a): S, Path(id): Path<String>) -> R {
+    a.s.send(Event::Count { endpoint: "address", outcome: "ok" });
+    let i =
+        a.e.by_id(&id.to_ascii_uppercase())
+            .ok_or_else(|| Oops(StatusCode::NOT_FOUND, "no_such_address", format!("No address has the id '{id}'.")))?;
+    Ok(Json(a.e.address(i)).into_response())
+}
+async fn suburbs(State(a): S, q: Result<Query<HashMap<String, String>>, axum::extract::rejection::QueryRejection>) -> R {
+    let m = args(q, &["q", "state", "limit"])?;
+    let q = m
+        .get("q")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| bad("Missing 'q'. Send a suburb name, the start of one, or a postcode."))?;
+    let st = match m.get("state") {
+        Some(s) => Some(text::state_tail(&text::tokens(s, false)).ok_or_else(|| bad(format!("Unknown state '{s}'.")))?.0),
+        None => None,
+    };
+    let r = a.e.suburbs_like(q, st, num(&m, "limit", Some(50usize), 1, 500)?);
+    a.s.send(Event::Count { endpoint: "suburbs", outcome: if r.is_empty() { "not_found" } else { "ok" } });
+    Ok(Json(json!({ "query": q, "results": r })).into_response())
+}
+#[derive(Deserialize)]
+struct Fb {
+    query: String,
+    expected: String,
+    #[serde(default)]
+    comment: String,
+}
+async fn feedback(State(a): S, b: Bytes) -> R {
+    let f: Fb = serde_json::from_slice(&b).map_err(|e| bad(format!("Expected JSON with 'query' and 'expected': {e}")))?;
+    if f.query.trim().is_empty() || f.expected.trim().is_empty() || f.query.len() + f.expected.len() + f.comment.len() > 2000 {
+        return Err(bad("Send a non-empty 'query' and 'expected', under 2,000 bytes in all."));
+    }
+    a.s.send(Event::Feedback { query: f.query, expected: f.expected, comment: f.comment });
+    Ok((StatusCode::ACCEPTED, Json(json!({ "status": "ok" }))).into_response())
+}
+
+#[derive(Clone, Copy)]
+struct Keyed(bool);
+async fn batch(State(a): S, axum::Extension(Keyed(keyed)): axum::Extension<Keyed>, h: HeaderMap, b: Bytes) -> R {
+    let _p = a.batches.acquire().await.map_err(|_| bad("shutting down"))?;
+    let csv = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("text/csv"));
+    let cap = move |n: usize| -> Result<(), Oops> {
+        let m = if keyed { MAX_ROWS } else { FREE_ROWS };
+        if n > m {
+            return Err(Oops(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_many_rows",
+                format!("{n} rows sent; the limit is {m} {}.", if keyed { "per request" } else { "without a key" }),
+            ));
+        }
+        Ok(())
+    };
+    let a2 = a.clone();
+    tokio::task::spawn_blocking(move || -> R {
+        let a = a2;
+        let t = Instant::now();
+        let one = |q: &Result<String, Oops>| -> Result<Answer, String> {
+            match q {
+                Ok(q) => {
+                    let r = a.e.search(q, 1);
+                    a.note("batch", q, &r, true);
+                    Ok(r)
+                }
+                Err(e) => Err(e.2.clone()),
+            }
+        };
+        if csv {
+            let mut r = csv::ReaderBuilder::new().flexible(true).from_reader(&b[..]);
+            let head = r.headers().map_err(|e| bad(format!("Cannot read the CSV header: {e}")))?.clone();
+            let find = |names: &[&str]| {
+                head.iter().position(|c| {
+                    names.contains(&c.trim().trim_start_matches('\u{feff}').to_ascii_lowercase().replace([' ', '-'], "_").as_str())
+                })
+            };
+            let full = find(&["address", "q", "query", "full_address", "addr"]);
+            let cols = [
+                find(&["unit", "flat", "unit_number"]),
+                find(&["number", "street_number", "house_number"]),
+                find(&["street", "street_name", "street_address", "address1", "address_line_1", "address_1"]),
+                find(&["suburb", "city", "town", "locality"]),
+                find(&["state"]),
+                find(&["postcode", "post_code", "zip", "postal_code"]),
+            ];
+            if full.is_none() && cols.iter().all(Option::is_none) {
+                return Err(bad("No address column found. Name one 'address', or use street, suburb, state and postcode."));
+            }
+            let rows = r.records().collect::<Result<Vec<_>, _>>().map_err(|e| bad(format!("Cannot read the CSV: {e}")))?;
+            cap(rows.len())?;
+            let out: Vec<_> = rows
+                .par_iter()
+                .map(|w| {
+                    let c = |i: Option<usize>| i.and_then(|i| w.get(i)).unwrap_or("").trim().to_string();
+                    // "address" may hold the street part only, with suburb and postcode beside it.
+                    let q = if full.is_some() {
+                        let q = [c(full), c(cols[3]), c(cols[4]), c(cols[5])];
+                        let up = q[0].to_ascii_uppercase();
+                        let mut o = q[0].clone();
+                        for x in &q[1..] {
+                            if !x.is_empty() && !up.contains(&x.to_ascii_uppercase()) {
+                                o.push_str(", ");
+                                o.push_str(x);
+                            }
+                        }
+                        line(&|k| (k == "q").then(|| o.clone()))
+                    } else {
+                        line(&|k| FIELDS.iter().position(|f| *f == k).map(|i| c(cols[i])))
+                    };
+                    one(&q)
+                })
+                .collect();
+            let mut o = csv::WriterBuilder::new().flexible(true).from_writer(vec![]);
+            let io = |e: csv::Error| bad(e.to_string());
+            o.write_record(head.iter().chain([
+                "geoau_status",
+                "geoau_confidence",
+                "geoau_address",
+                "geoau_type",
+                "geoau_id",
+                "geoau_lat",
+                "geoau_lon",
+                "geoau_accuracy",
+                "geoau_notes",
+            ]))
+            .map_err(io)?;
+            for (w, r) in rows.iter().zip(out) {
+                let mut x: Vec<String> = w.iter().map(String::from).collect();
+                x.resize(head.len(), String::new());
+                match r {
+                    Ok(r) => {
+                        x.push(word(&r.status));
+                        if let Some(p) = r.results.first() {
+                            x.extend([
+                                p.confidence.map(|c| word(&c)).unwrap_or_default(),
+                                p.address.clone(),
+                                p.kind.into(),
+                                p.id.clone().unwrap_or_default(),
+                                p.location.lat.to_string(),
+                                p.location.lon.to_string(),
+                                p.accuracy.into(),
+                                p.notes.join("; "),
+                            ]);
+                        } else {
+                            x.resize(head.len() + 9, String::new());
+                        }
+                    }
+                    Err(e) => {
+                        x.push("error".into());
+                        x.resize(head.len() + 8, String::new());
+                        x.push(e);
+                    }
+                }
+                o.write_record(&x).map_err(io)?;
+            }
+            return Ok(
+                ([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], o.into_inner().map_err(|e| bad(e.to_string()))?).into_response()
+            );
+        }
+        let v: Vec<Value> =
+            serde_json::from_slice(&b).map_err(|e| bad(format!("Expected a JSON array of strings or objects, or a text/csv body: {e}")))?;
+        cap(v.len())?;
+        let r: Vec<Value> = v
+            .par_iter()
+            .map(|v| {
+                let q = match v {
+                    Value::String(s) => line(&|k| (k == "q").then(|| s.clone())),
+                    Value::Object(m) => line(&|k| {
+                        m.get(k).and_then(|x| match x {
+                            Value::String(s) => Some(s.clone()),
+                            Value::Number(n) => Some(n.to_string()),
+                            _ => None,
+                        })
+                    }),
+                    _ => Err(bad("Each item must be a string or an object.")),
+                };
+                let mut o = match one(&q) {
+                    Ok(r) => json!({ "query": q.as_ref().ok(), "status": r.status, "result": r.results.first() }),
+                    Err(e) => json!({ "status": "error", "message": e }),
+                };
+                if let Some(i) = v.get("ref") {
+                    o["ref"] = i.clone();
+                }
+                o
+            })
+            .collect();
+        Ok(Json(json!({ "results": r, "took_ms": ms(t) })).into_response())
+    })
+    .await
+    .map_err(|_| Oops(StatusCode::INTERNAL_SERVER_ERROR, "internal", "The batch failed.".into()))?
+}
+fn word<T: serde::Serialize>(v: &T) -> String {
+    json!(v).as_str().unwrap_or("").into()
+}
+
+/// Identifies the caller and applies the limit for callers without a key.
+async fn gate(State(a): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut r: Request, next: Next) -> Response {
+    let t = Instant::now();
+    let h = r.headers();
+    let get = |n: &str| h.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let key = get("authorization")
+        .and_then(|v| v.strip_prefix("Bearer ").map(str::to_string))
+        .or_else(|| get("x-api-key"))
+        .or_else(|| r.uri().query().and_then(|q| q.split('&').find_map(|p| p.strip_prefix("key=").map(str::to_string))));
+    let keyed = match key {
+        Some(k) if a.s.key(k.trim()) => true,
+        Some(_) => return Oops(StatusCode::UNAUTHORIZED, "bad_key", "That API key is not valid, or was revoked.".into()).into_response(),
+        None => false,
+    };
+    if !keyed {
+        if !a.open {
+            return Oops(StatusCode::UNAUTHORIZED, "key_required", "This server needs an API key.".into()).into_response();
+        }
+        // Only a proxy on this machine may say who the caller is.
+        let ip = if peer.ip().is_loopback() {
+            get("x-forwarded-for").and_then(|v| v.rsplit(',').next().and_then(|x| x.trim().parse().ok())).unwrap_or(peer.ip())
+        } else {
+            peer.ip()
+        };
+        let wait = {
+            let mut m = a.limit.lock().unwrap();
+            if m.len() > 50_000 {
+                m.retain(|_, v| v.1.elapsed() < Duration::from_secs(60));
+            }
+            let v = m.entry(ip).or_insert((BURST, t));
+            v.0 = (v.0 + t.saturating_duration_since(v.1).as_secs_f64() * PER_SEC).min(BURST);
+            v.1 = t;
+            if v.0 >= 1.0 {
+                v.0 -= 1.0;
+                false
+            } else {
+                true
+            }
+        };
+        if wait {
+            let mut r = Oops(
+                StatusCode::TOO_MANY_REQUESTS,
+                "slow_down",
+                format!("Without a key the limit is {PER_SEC} requests a second. Wait a second and retry."),
+            )
+            .into_response();
+            r.headers_mut().insert("retry-after", HeaderValue::from_static("1"));
+            return r;
+        }
+    }
+    r.extensions_mut().insert(Keyed(keyed));
+    let mut o = next.run(r).await;
+    let us = t.elapsed().as_micros() as u64;
+    a.n.fetch_add(1, Relaxed);
+    a.us.fetch_add(us, Relaxed);
+    if let Ok(v) = HeaderValue::from_str(&format!("total;dur={:.3}", us as f64 / 1000.0)) {
+        o.headers_mut().insert("server-timing", v);
+    }
+    o
+}
+
+pub fn router(a: Arc<App>) -> Router {
+    let api = Router::new()
+        .route("/search", get(search))
+        .route("/suggest", get(suggest))
+        .route("/reverse", get(reverse))
+        .route("/address/{id}", get(address))
+        .route("/suburbs", get(suburbs))
+        .route("/batch", post(batch))
+        .route("/feedback", post(feedback))
+        .layer(DefaultBodyLimit::max(20 << 20))
+        .fallback(|| async { Oops(StatusCode::NOT_FOUND, "no_such_endpoint", "No such endpoint.".into()) })
+        .layer(middleware::from_fn_with_state(a.clone(), gate));
+    Router::new()
+        .nest("/v1", api)
+        .route(
+            "/healthz",
+            get(|State(a): S| async move { Json(json!({ "status": "ok", "data": a.e.d.meta.get(0), "addresses": a.e.d.addrs.len() })) }),
+        )
+        .route(
+            "/metrics",
+            get(|State(a): S| async move {
+                format!("geoau_requests_total {}\ngeoau_request_seconds_sum {}\n", a.n.load(Relaxed), a.us.load(Relaxed) as f64 / 1e6)
+            }),
+        )
+        .route("/", get(|State(a): S| async move { a.site.page("") }))
+        .route("/{*p}", get(|State(a): S, Path(p): Path<String>| async move { a.site.page(&p) }))
+        .layer(tower_http::cors::CorsLayer::permissive())
+        .layer(tower_http::compression::CompressionLayer::new())
+        .with_state(a)
+}
+pub async fn serve(a: App, addr: SocketAddr) -> Result<()> {
+    let a = Arc::new(a);
+    let b = a.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            if let Err(e) = b.s.reload() {
+                tracing::warn!("reading keys: {e}");
+            }
+        }
+    });
+    let l = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!("listening on http://{addr}");
+    let stop = async {
+        let mut t = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+        tokio::select! { _ = t.recv() => {} _ = tokio::signal::ctrl_c() => {} }
+    };
+    axum::serve(l, router(a).into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(stop).await?;
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    Ok(())
+}

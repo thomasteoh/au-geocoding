@@ -1,0 +1,41 @@
+# Running a server
+
+geoau is one program and one data file. There is no database server to install.
+
+```
+geoau build --from gnaf.db --out data/geoau.bin --release "G-NAF November 2026"
+geoau serve --listen 127.0.0.1:8080
+```
+
+`gnaf.db` is a SQLite copy of the G-NAF tables. Building takes about two minutes and 2.5 GB of memory. The result is about 1.1 GB, and the server works best with that much memory free.
+
+| Setting | Environment variable | Default |
+|---|---|---|
+| `--data` | `GEOAU_DATA` | `data/geoau.bin` |
+| `--db` | `GEOAU_DB` | `data/geoau.db` |
+| `--listen` | `GEOAU_LISTEN` | `127.0.0.1:8080` |
+| `--require-key` | `GEOAU_REQUIRE_KEY` | off |
+
+Put a proxy with HTTPS in front. geoau believes `X-Forwarded-For` only from a proxy on the same machine.
+
+## Keys
+
+```
+geoau key add "Billing system"
+geoau key list
+geoau key revoke "Billing system"
+```
+
+## Improving results
+
+```
+geoau report
+geoau check --golden data/golden.tsv
+geoau check --sample 10000
+```
+
+`report` lists the hardest searches, most frequent first, and what users reported. `check` measures accuracy against a file of known answers, or against addresses sampled from the data and misspelt on purpose. Run it before and after any change to matching.
+
+## Watching it
+
+`/healthz` says whether the server is up and which data it has. `/metrics` has request totals for Prometheus. Back up `geoau.db`, which holds the keys. The data file can always be rebuilt.

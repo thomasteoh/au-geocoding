@@ -1,0 +1,193 @@
+mod api;
+mod build;
+mod check;
+mod file;
+mod reverse;
+mod search;
+mod site;
+mod store;
+mod text;
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
+#[derive(Parser)]
+#[command(name = "geoau", version, about)]
+struct Cli {
+    /// The data file made by `geoau build`
+    #[arg(long, global = true, env = "GEOAU_DATA", default_value = "data/geoau.bin")]
+    data: PathBuf,
+    /// Where keys, counts and difficult searches are kept
+    #[arg(long, global = true, env = "GEOAU_DB", default_value = "data/geoau.db")]
+    db: PathBuf,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the website and API
+    Serve {
+        #[arg(long, env = "GEOAU_LISTEN", default_value = "127.0.0.1:8080")]
+        listen: SocketAddr,
+        /// Refuse API calls that have no key
+        #[arg(long, env = "GEOAU_REQUIRE_KEY")]
+        require_key: bool,
+    },
+    /// Build the data file from a SQLite copy of G-NAF
+    Build {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        out: PathBuf,
+        /// Shown to users, such as "G-NAF November 2026"
+        #[arg(long)]
+        release: String,
+    },
+    /// Answer searches from the command line
+    Search {
+        #[arg(long)]
+        suggest: bool,
+        q: Vec<String>,
+    },
+    /// Measure accuracy and speed with a reference file, or with addresses sampled from the data
+    Check {
+        #[arg(long)]
+        golden: Option<PathBuf>,
+        #[arg(long, default_value_t = 10_000)]
+        sample: usize,
+        /// Print failures of one query style, "sure" for confident mistakes, or "all"
+        #[arg(long)]
+        show: Option<String>,
+        /// Write the sampled queries to this file and stop
+        #[arg(long)]
+        dump: Option<PathBuf>,
+    },
+    /// Create, list and revoke API keys
+    Key {
+        #[command(subcommand)]
+        cmd: KeyCmd,
+    },
+    /// The searches geoau has most trouble with, and what users reported
+    Report {
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
+}
+#[derive(Subcommand)]
+enum KeyCmd {
+    Add { name: String },
+    List,
+    Revoke { name: String },
+}
+
+fn engine(p: &Path) -> Result<search::Engine> {
+    Ok(search::Engine::new(file::Data::open(p)?))
+}
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_writer(std::io::stderr)
+        .init();
+    let c = Cli::parse();
+    match c.cmd {
+        Cmd::Serve { listen, require_key } => {
+            let t = std::time::Instant::now();
+            let e = engine(&c.data)?;
+            e.d.warm();
+            tracing::info!("{} with {} addresses ready in {:.2}s", e.d.meta.get(0), e.d.addrs.len(), t.elapsed().as_secs_f32());
+            let s = site::Site::new(e.d.addrs.len(), e.d.meta.get(0));
+            api::serve(api::App::new(e, store::Store::start(&c.db)?, s, !require_key), listen).await
+        }
+        Cmd::Build { from, out, release } => {
+            let part = out.with_extension("part");
+            build::build(&from, &part, &release)?;
+            engine(&part)?;
+            std::fs::rename(part, out)?;
+            Ok(())
+        }
+        Cmd::Search { suggest, q } => {
+            let e = engine(&c.data)?;
+            for q in q {
+                println!(
+                    "{}",
+                    if suggest {
+                        serde_json::to_string_pretty(&e.suggest(&q, 6))?
+                    } else {
+                        serde_json::to_string_pretty(&e.search(&q, 5))?
+                    }
+                );
+            }
+            Ok(())
+        }
+        Cmd::Check { golden, sample, show, dump } => {
+            let e = engine(&c.data)?;
+            if let Some(f) = dump {
+                return check::dump(&e, sample, &f);
+            }
+            match golden {
+                Some(g) => check::golden(&e, &g),
+                None => check::sample(&e, sample, show.as_deref()),
+            }
+        }
+        Cmd::Key { cmd } => {
+            let d = store::open(&c.db)?;
+            match cmd {
+                KeyCmd::Add { name } => println!("{}\nThis is the only time the key is shown.", store::add_key(&d, &name)?),
+                KeyCmd::List => {
+                    let mut q = d.prepare("SELECT name,created,coalesce('revoked '||revoked,'active') FROM key ORDER BY created")?;
+                    let mut r = q.query([])?;
+                    while let Some(x) = r.next()? {
+                        println!("{}\t{}\t{}", x.get::<_, String>(0)?, x.get::<_, String>(1)?, x.get::<_, String>(2)?);
+                    }
+                }
+                KeyCmd::Revoke { name } => {
+                    anyhow::ensure!(
+                        d.execute("UPDATE key SET revoked=date('now') WHERE name=? AND revoked IS NULL", [&name])? == 1,
+                        "no active key named {name}"
+                    );
+                    println!("Revoked. The server stops accepting it within 5 seconds.");
+                }
+            }
+            Ok(())
+        }
+        Cmd::Report { limit } => {
+            let d = store::open(&c.db)?;
+            let dump = |title: &str, sql: &str| -> Result<()> {
+                println!("{title}");
+                let mut q = d.prepare(sql)?;
+                let n = q.column_count();
+                let mut r = q.query([])?;
+                while let Some(x) = r.next()? {
+                    println!(
+                        "  {}",
+                        (0..n)
+                            .map(|i| match x.get_ref(i) {
+                                Ok(rusqlite::types::ValueRef::Integer(v)) => v.to_string(),
+                                Ok(v) => v.as_str().unwrap_or("").to_string(),
+                                _ => String::new(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\t")
+                    );
+                }
+                println!();
+                Ok(())
+            };
+            dump(
+                "Last 30 days: endpoint, outcome, count",
+                "SELECT endpoint,outcome,sum(n) FROM count WHERE day>date('now','-30 days') GROUP BY 1,2 ORDER BY 1,3 DESC",
+            )?;
+            dump(
+                "Hardest searches: times, reason, query, best answer",
+                &format!("SELECT n,reason,query,answer FROM hard ORDER BY n DESC,last DESC LIMIT {limit}"),
+            )?;
+            dump(
+                "Reported by users: day, query, expected, comment",
+                &format!("SELECT day,query,expected,comment FROM feedback ORDER BY id DESC LIMIT {limit}"),
+            )
+        }
+    }
+}

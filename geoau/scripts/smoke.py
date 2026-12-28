@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Checks every endpoint of a running server: scripts/smoke.py http://127.0.0.1:8080 [key]"""
+import csv, json, re, sys, time, urllib.error, urllib.parse, urllib.request
+B = sys.argv[1]; KEY = sys.argv[2] if len(sys.argv) > 2 else None; fails = 0
+def call(path, body=None, ct="application/json", key=KEY, **q):
+    u = B + path + ("?" + urllib.parse.urlencode(q) if q else "")
+    h = {"Content-Type": ct} if body is not None else {}
+    if key: h["Authorization"] = "Bearer " + key
+    try: r = urllib.request.urlopen(urllib.request.Request(u, body.encode() if isinstance(body, str) else body, h)); s = r.status
+    except urllib.error.HTTPError as e: r = e; s = e.code
+    t = r.read().decode(); return s, (json.loads(t) if "json" in r.headers.get("content-type", "") else t)
+def check(name, ok, got=""):
+    global fails
+    if not ok: fails += 1; print("FAIL", name, str(got)[:400])
+def first(d): return d["results"][0]
+s, d = call("/v1/search", q="36 colins st melborne"); check("typos", first(d)["address"] == "36 Collins Street, Melbourne VIC 3000" and first(d)["confidence"] == "medium", d)
+s, d = call("/v1/search", number="36", street="Collins St", suburb="Melbourne", state="VIC"); check("fields", first(d)["confidence"] == "exact", d)
+s, d = call("/v1/search", suburb="Richmond", state="VIC"); check("suburb fields", first(d)["type"] == "suburb" and d["status"] == "ok", d)
+s, d = call("/v1/search", suburb="Richmond", state="VIC", postcode="3000"); check("postcode conflict", first(d)["match"]["postcode"] == "conflict", d)
+s, d = call("/v1/search", q="12 main st"); check("ambiguous", d["status"] == "ambiguous" and len(d["results"]) == 5, d)
+s, d = call("/v1/search", q="9999 George St Sydney"); check("no such number", first(d)["type"] == "street" and first(d)["confidence"] == "low", d)
+s, d = call("/v1/search", q="GAVIC721913225"); check("id as text", first(d)["parts"]["number"] == "36", d)
+s, d = call("/v1/search", q="zzzz qqqq"); check("nothing", s == 200 and d["status"] == "not_found" and d["results"] == [], d)
+s, d = call("/v1/search", q="36 Collins St Melbourne", format="geojson"); check("geojson", d["features"][0]["geometry"]["coordinates"][0] > 100, d)
+for q in ["Unit 3, ", "/", "-", ",", "3/", "LOT", "🏠 12 Smith St", "a" * 299, "' OR 1=1 --", "0", "cnr & st", "and", "1 2 3 4 5 6 7 8 9", "VIC", "The", "unit unit unit"]:
+    s, d = call("/v1/search", q=q); check("odd input " + q[:12], s in (200, 400), (s, d))
+    s, d = call("/v1/suggest", q=q); check("odd suggest " + q[:12], s == 200, (s, d))
+for p, q in [("/v1/search", {}), ("/v1/search", {"q": "x", "limt": 3}), ("/v1/search", {"q": "x", "limit": 99}), ("/v1/search", {"q": "x", "street": "y"}), ("/v1/search", {"q": "x" * 301}), ("/v1/reverse", {"lat": "-37"}), ("/v1/reverse", {"lat": "nan", "lon": "145"}), ("/v1/suburbs", {"q": "a", "state": "ZZ"})]:
+    s, d = call(p, **q); check(f"refuses {p} {q}", s == 400 and d["error"]["code"] == "bad_request", (s, d))
+s, d = call("/v1/suggest", q="10 smith st coll"); check("suggest", first(d)["address"].startswith("10 Smith Street, Collingwood"), d)
+s, d = call("/v1/suggest", q="10 smith st"); check("exact numbers first", all(r["parts"]["number"].startswith("10") for r in d["results"]), d)
+s, d = call("/v1/reverse", lat=-37.8136295, lon=144.9720833, limit=3); check("reverse", len(d["results"]) == 3 and first(d)["distance_m"] < 1, d)
+s, d = call("/v1/reverse", lat=-29.033, lon=167.95); check("Norfolk Island", d["results"] and first(d)["parts"]["state"] == "OT", d)
+s, d = call("/v1/reverse", lat=0, lon=0); check("reverse at sea", s == 200 and d["status"] == "not_found", d)
+s, d = call("/v1/address/gavic721913225"); check("by id", s == 200 and d["parts"]["number"] == "36", d)
+s, d = call("/v1/address/GAVIC000000000"); check("unknown id", s == 404, d)
+s, d = call("/v1/suburbs", q="3121"); check("postcode's suburbs", {r["parts"]["suburb"] for r in d["results"]} >= {"Richmond", "Cremorne", "Burnley"}, d)
+s, d = call("/v1/suburbs", q="richmond", state="Victoria"); check("suburb in state", first(d)["address"] == "Richmond VIC 3121", d)
+s, d = call("/v1/batch", json.dumps(["36 Collins St Melbourne", {"ref": 7, "street": "10 Smith St", "suburb": "Collingwood"}, {"postcode": 3121}, 5, ""])); r = d["results"]
+check("batch", [x["status"] for x in r] == ["ok", "ok", "ok", "error", "error"] and r[1]["ref"] == 7, d)
+s, d = call("/v1/batch", "\ufeffName,Address,Suburb,Postcode\nA,\"36 Collins St\",Melbourne,3000\nB,nowhere,,\nC\n", "text/csv"); L = d.splitlines(); W = {len(x) for x in csv.reader(L)}
+check("csv", len(L) == 4 and L[0].endswith("geoau_notes") and "exact" in L[1] and "VIC 3000" in L[1] and len(W) == 1, d)
+check("csv without address", call("/v1/batch", "a,b\n1,2\n", "text/csv")[0] == 400)
+check("bad json", call("/v1/batch", "{")[0] == 400)
+check("too many rows without a key", call("/v1/batch", json.dumps(["x"] * 101), key=None)[0] == 413)
+check("bad key", call("/v1/search", key="nope", q="x")[0] == 401)
+check("feedback", call("/v1/feedback", json.dumps({"query": "smoke test", "expected": "ok"}))[0] == 202)
+check("no such endpoint", call("/v1/nope")[0] == 404)
+check("health", call("/healthz")[1]["status"] == "ok"); check("metrics", "geoau_requests_total" in call("/metrics")[1])
+spec = call("/openapi.json")[1]; check("spec", len(spec["paths"]) == 7)
+home = call("/")[1]; seen, todo = set(), {"/", "/docs"}
+while todo:
+    p = todo.pop(); seen.add(p); s, t = call(p); check("page " + p, s == 200, s)
+    if isinstance(t, str): check("placeholders " + p, "{{" not in t, p); todo |= {h for h in re.findall(r'href="(/[^"#]*)"', t)} - seen
+print(f"{len(seen)} pages and files linked"); 
+if KEY:
+    time.sleep(1); t = time.time(); s = [call("/v1/search", key=None, q="x")[0] for _ in range(120)]; check("rate limit", 429 in s, s)
+print("all passed" if not fails else f"{fails} failed"); sys.exit(bool(fails))
