@@ -32,7 +32,7 @@ geoau key revoke "Billing system"
 
 ## Updating the data
 
-`scripts/refresh-places.sh` downloads the current OpenStreetMap extract for Australia and rebuilds the landmarks. It takes a few minutes and suits a weekly job.
+`scripts/refresh-places.sh` downloads the current OpenStreetMap extract for Australia and rebuilds the landmarks. It checks the result before using it and keeps the old file if anything looks wrong. It takes a few minutes and suits a weekly job.
 
 For a new G-NAF release:
 
