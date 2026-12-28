@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Test, build and deploy geoau to the teoh workspace, served at geoau.teoh.co.
-# Run as claude; uses sudo. Copies data/geoau.bin only when it has changed.
+# Run as claude; uses sudo. Copies the data files only when they have changed.
 # Keys: sudo -u teoh /home/teoh/geoau/geoau --db /home/teoh/geoau/geoau.db key add "Name"
 set -euo pipefail
 
@@ -24,10 +24,12 @@ as_user mkdir -p "$DEST" "$UNIT_DIR"
 put() { as_user tee "$2.new" >/dev/null <"$1"; as_user chmod "$3" "$2.new"; as_user mv "$2.new" "$2"; }
 if as_user test -f "$DEST/geoau"; then as_user cp -p "$DEST/geoau" "$DEST/geoau.prev"; fi
 put "$HERE/target/release/geoau" "$DEST/geoau" 755
-if ! as_user cmp -s - "$DEST/geoau.bin" <"$HERE/data/geoau.bin"; then
-  if as_user test -f "$DEST/geoau.bin"; then as_user mv "$DEST/geoau.bin" "$DEST/geoau.bin.prev"; fi
-  put "$HERE/data/geoau.bin" "$DEST/geoau.bin" 644
-fi
+for f in geoau.bin places.bin history.db; do
+  if ! as_user cmp -s - "$DEST/$f" <"$HERE/data/$f"; then
+    if as_user test -f "$DEST/$f"; then as_user cp -p --reflink=auto "$DEST/$f" "$DEST/$f.prev"; fi
+    put "$HERE/data/$f" "$DEST/$f" 644
+  fi
+done
 
 as_user tee "$UNIT_DIR/$NAME.service" >/dev/null <<UNIT
 [Unit]
@@ -36,6 +38,8 @@ After=network-online.target
 
 [Service]
 Environment=GEOAU_DATA=$DEST/geoau.bin
+Environment=GEOAU_PLACES=$DEST/places.bin
+Environment=GEOAU_HISTORY=$DEST/history.db
 Environment=GEOAU_DB=$DEST/geoau.db
 Environment=GEOAU_LISTEN=127.0.0.1:$PORT
 Environment=GEOAU_REQUIRE_KEY=true

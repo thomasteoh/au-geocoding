@@ -29,17 +29,17 @@ pub fn pid(p: &str) -> Option<(u8, u32)> {
     Some((PIDS.iter().position(|x| *x == &p[..5])? as u8, p[5..].parse().ok()?))
 }
 #[derive(Default)]
-struct Pool {
+pub struct Pool {
     m: FxHashMap<String, u32>,
-    v: Vec<String>,
+    pub v: Vec<String>,
 }
 impl Pool {
-    fn with_empty() -> Self {
+    pub fn with_empty() -> Self {
         let mut p = Self::default();
         p.id("");
         p
     }
-    fn id(&mut self, s: &str) -> u32 {
+    pub fn id(&mut self, s: &str) -> u32 {
         if let Some(i) = self.m.get(s) {
             return *i;
         }
@@ -66,7 +66,57 @@ fn median(v: &mut [i32]) -> i32 {
     *v.select_nth_unstable(m).1
 }
 
-pub fn build(db: &str, out: &Path, release: &str) -> Result<()> {
+/// Raised whenever the same G-NAF record would be written out differently, so that releases built by
+/// different versions are never compared.
+const RULES: &str = "1";
+/// "G-NAF November 2026" is release 2026-11.
+pub fn release_id(name: &str) -> Option<String> {
+    const M: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let w: Vec<String> = name.split_whitespace().map(str::to_lowercase).collect();
+    w.windows(2).find_map(|w| {
+        let m = M.iter().position(|m| w[0].starts_with(m))?;
+        (w[1].len() == 4 && w[1].bytes().all(|b| b.is_ascii_digit())).then(|| format!("{}-{:02}", w[1], m + 1))
+    })
+}
+/// Reads the ADDRESS_FEATURE files, which tie together the ids an address has had.
+fn links(dir: &Path, find: &dyn Fn(&str) -> Option<u32>) -> Result<Vec<Link>> {
+    let mut o = vec![];
+    let mut groups: FxHashMap<String, u32> = FxHashMap::default();
+    let (mut files, mut lost) = (0, 0);
+    for f in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let f = f?.path();
+        if !f.file_name().is_some_and(|n| n.to_string_lossy().ends_with("_ADDRESS_FEATURE_psv.psv")) {
+            continue;
+        }
+        files += 1;
+        for l in std::fs::read_to_string(&f)?.lines().skip(1) {
+            let c: Vec<&str> = l.trim_end().split('|').collect();
+            anyhow::ensure!(c.len() == 6, "unexpected line in {}: {l}", f.display());
+            let n = groups.len() as u32;
+            let group = *groups.entry(c[1].into()).or_insert(n);
+            let Some(addr) = find(c[2]) else {
+                lost += 1;
+                continue;
+            };
+            let day = |s: &str| s.replace('-', "").parse().unwrap_or(0);
+            let mut what = 0;
+            for x in c[5].split('-').filter(|x| !x.is_empty()) {
+                what |= 1 << CHANGED.iter().position(|y| y.0 == x).with_context(|| format!("unknown change type {x}"))?;
+            }
+            o.push(Link { group, from: day(c[3]), to: day(c[4]), addr, what });
+        }
+    }
+    anyhow::ensure!(files > 0, "no ADDRESS_FEATURE files in {}", dir.display());
+    // The latest version goes last, even if two start on the same day.
+    o.sort_unstable_by_key(|l| (l.group, if l.to == 0 { u32::MAX } else { l.to }, l.from));
+    if lost > 0 {
+        eprintln!("skipped {lost} earlier versions that are not in the address table");
+    }
+    Ok(o)
+}
+
+pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Result<()> {
+    anyhow::ensure!(release_id(release).is_some(), "the release needs a month and year, such as \"G-NAF November 2026\"");
     let t0 = std::time::Instant::now();
     let log = |m: String| eprintln!("[{:>5.1}s] {m}", t0.elapsed().as_secs_f32());
     let open = || Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI);
@@ -82,6 +132,14 @@ pub fn build(db: &str, out: &Path, release: &str) -> Result<()> {
             f(x)?;
         }
         Ok(())
+    };
+    // A cut-down database may lack the tables of other names.
+    let each_if = |t: &str, q: &str, f: &mut dyn FnMut(&Row) -> Result<()>| -> Result<()> {
+        if c.query_row("SELECT count(*) FROM sqlite_master WHERE name=?", [t], |r| r.get::<_, i64>(0))? == 0 {
+            eprintln!("no {t} table; carrying on without it");
+            return Ok(());
+        }
+        each(&c, q, f)
     };
     each(&c, "SELECT code,name FROM STREET_TYPE_AUT", &mut |r| {
         let full = norm(&s(r, 0));
@@ -351,27 +409,31 @@ pub fn build(db: &str, out: &Path, release: &str) -> Result<()> {
         .enumerate()
         .map(|(i, x)| Key { loc: x.loc, name: x.name, street: i as u32, typ: x.typ, suffix: x.suffix, alias: 0 })
         .collect();
-    each(&c, "SELECT street_locality_pid,street_name,street_type_code,street_suffix_code FROM STREET_LOCALITY_ALIAS", &mut |r| {
-        if let Some(&x) = si.get(&s(r, 0))
-            && snew[x as usize] != u32::MAX
-        {
-            let i = snew[x as usize];
-            let k = Key {
-                loc: streets[i as usize].loc,
-                name: names.id(&norm(&s(r, 1))),
-                street: i,
-                typ: types.id(&norm(&s(r, 2))) as u16,
-                suffix: *sfx.get(&s(r, 3)).unwrap_or(&0),
-                alias: 1,
-            };
-            if !(k.name == streets[i as usize].name && k.typ == streets[i as usize].typ) {
-                keys.push(k);
+    each_if(
+        "STREET_LOCALITY_ALIAS",
+        "SELECT street_locality_pid,street_name,street_type_code,street_suffix_code FROM STREET_LOCALITY_ALIAS",
+        &mut |r| {
+            if let Some(&x) = si.get(&s(r, 0))
+                && snew[x as usize] != u32::MAX
+            {
+                let i = snew[x as usize];
+                let k = Key {
+                    loc: streets[i as usize].loc,
+                    name: names.id(&norm(&s(r, 1))),
+                    street: i,
+                    typ: types.id(&norm(&s(r, 2))) as u16,
+                    suffix: *sfx.get(&s(r, 3)).unwrap_or(&0),
+                    alias: 1,
+                };
+                if !(k.name == streets[i as usize].name && k.typ == streets[i as usize].typ) {
+                    keys.push(k);
+                }
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
     let mut lkeys: Vec<LocKey> = locs.iter().enumerate().map(|(i, l)| LocKey { name: l.name, loc: i as u32, alias: 0 }).collect();
-    each(&c, "SELECT locality_pid,name FROM LOCALITY_ALIAS", &mut |r| {
+    each_if("LOCALITY_ALIAS", "SELECT locality_pid,name FROM LOCALITY_ALIAS", &mut |r| {
         let nm = s(r, 1);
         let nm = nm.split(" (").next().unwrap();
         if let Some(&x) = li.get(&s(r, 0))
@@ -516,7 +578,7 @@ pub fn build(db: &str, out: &Path, release: &str) -> Result<()> {
     by_pid.sort_unstable_by_key(k);
     let find = |p: &str| pid(p).and_then(|x| by_pid.binary_search_by_key(&x, k).ok()).map(|i| by_pid[i]);
     let mut alias_of: Vec<[u32; 2]> = vec![];
-    each(&c, "SELECT alias_pid,principal_pid FROM ADDRESS_ALIAS", &mut |r| {
+    each_if("ADDRESS_ALIAS", "SELECT alias_pid,principal_pid FROM ADDRESS_ALIAS", &mut |r| {
         if let (Some(a), Some(p)) = (find(&s(r, 0)), find(&s(r, 1))) {
             alias_of.push([a, p]);
         }
@@ -524,7 +586,17 @@ pub fn build(db: &str, out: &Path, release: &str) -> Result<()> {
     })?;
     alias_of.sort_unstable();
     alias_of.dedup_by_key(|x| x[0]);
-    log(format!("indexed: {} names, {} suggestions, {} points, {} aliases", names.v.len(), ac.len(), points.len(), alias_of.len()));
+    let links = history.map(|h| links(h, &find)).transpose()?.unwrap_or_default();
+    let mut link_of: Vec<[u32; 2]> = links.iter().enumerate().map(|(i, l)| [l.addr, i as u32]).collect();
+    link_of.sort_unstable();
+    log(format!(
+        "indexed: {} names, {} suggestions, {} points, {} aliases, {} earlier and later versions",
+        names.v.len(),
+        ac.len(),
+        points.len(),
+        alias_of.len(),
+        links.len()
+    ));
 
     let mut po = Vec::with_capacity(rows.len() + 1);
     let mut pb: Vec<u8> = Vec::with_capacity(parcels.len());
@@ -549,6 +621,8 @@ pub fn build(db: &str, out: &Path, release: &str) -> Result<()> {
     w.put("points", &points)?;
     w.put("by_pid", &by_pid)?;
     w.put("alias_of", &alias_of)?;
+    w.put("links", &links)?;
+    w.put("link_of", &link_of)?;
     for (n, v) in [
         ("names", &names.v),
         ("loc_names", &lnames.v),
@@ -574,7 +648,7 @@ pub fn build(db: &str, out: &Path, release: &str) -> Result<()> {
     w.strs("ac", &ac.iter().map(|a| a.0.clone()).collect::<Vec<_>>())?;
     w.put("ac_ref", &ac.iter().map(|a| a.1).collect::<Vec<_>>())?;
     w.put("ac_max", &mx)?;
-    w.strs("meta", &[release.to_string(), count.to_string()])?;
+    w.strs("meta", &[release.to_string(), count.to_string(), RULES.to_string()])?;
     w.finish()?;
     log(format!("wrote {} ({} MB)", out.display(), std::fs::metadata(out)?.len() / 1_000_000));
     Ok(())

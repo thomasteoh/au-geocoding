@@ -96,6 +96,30 @@ pub struct PcLoc {
     pub pad: u16,
 }
 
+/// One version of an address whose id changed when it was renamed or renumbered. Versions of one address share
+/// a group and sit together, oldest first.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Link {
+    pub group: u32,
+    pub from: u32, // yyyymmdd
+    pub to: u32,   // 0 for the latest version
+    pub addr: u32,
+    pub what: u32, // bits, one for each entry of CHANGED
+}
+/// What can differ from the version before: G-NAF's code, and the name callers see.
+pub const CHANGED: &[(&str, &str)] = &[
+    ("LOC", "suburb"),
+    ("STN", "street"),
+    ("STT", "street_type"),
+    ("STS", "street_suffix"),
+    ("NOF", "number"),
+    ("NOL", "last_number"),
+    ("LOT", "lot"),
+    ("LVN", "level"),
+    ("PPC", "postcode"),
+];
+
 /// G-NAF geocode type, and what it means for the caller.
 pub const GEO: &[(&str, &str)] = &[
     ("", "unknown"),
@@ -184,6 +208,15 @@ impl Strs {
         let i = i as usize;
         unsafe { std::str::from_utf8_unchecked(&self.t[self.o[i] as usize..self.o[i + 1] as usize]) }
     }
+    /// Where s is, or would be, in a sorted table.
+    pub fn lower(&self, s: &str) -> usize {
+        let (mut a, mut b) = (0, self.len());
+        while a < b {
+            let m = (a + b) / 2;
+            if self.get(m as u32) < s { a = m + 1 } else { b = m }
+        }
+        a
+    }
     /// Index of s in a sorted table.
     pub fn find(&self, s: &str) -> Option<u32> {
         let (mut a, mut b) = (0, self.len());
@@ -206,6 +239,9 @@ pub struct Typos {
     s: Strs,
 }
 impl Typos {
+    pub fn new(top: &'static [u32], k: &'static [[u32; 2]], s: Strs) -> Self {
+        Self { top, k, s }
+    }
     /// Every string within one edit of w, except w itself.
     pub fn near(&self, w: &str, out: &mut Vec<u32>) {
         out.clear();
@@ -244,6 +280,31 @@ pub fn typo_index(v: &[String]) -> (Vec<u32>, Vec<[u32; 2]>) {
     (top, k)
 }
 
+/// A mapped file and where each named section of it is.
+pub struct Sections(HashMap<String, &'static [u8]>);
+impl Sections {
+    pub fn open(p: &Path) -> Result<Self> {
+        let f = File::open(p).with_context(|| format!("opening {}", p.display()))?;
+        let m: &'static memmap2::Mmap = Box::leak(Box::new(unsafe { memmap2::Mmap::map(&f)? }));
+        if m.len() < 4096 || &m[..8] != MAGIC {
+            bail!("{} is not a geoau data file, or the build was interrupted", p.display());
+        }
+        let u = |o: usize| u64::from_le_bytes(m[o..o + 8].try_into().unwrap()) as usize;
+        let mut s: HashMap<String, &'static [u8]> = HashMap::new();
+        for i in 0..u(8) {
+            let o = 16 + i * 32;
+            let n = String::from_utf8_lossy(&m[o..o + 16]).trim_end_matches('\0').to_string();
+            s.insert(n, m.get(u(o + 16)..u(o + 16) + u(o + 24)).context("data file is cut short")?);
+        }
+        Ok(Self(s))
+    }
+    pub fn get<T: Pod>(&self, n: &str) -> Result<&'static [T]> {
+        Ok(bytemuck::cast_slice(self.0.get(n).copied().with_context(|| format!("section {n} missing"))?))
+    }
+    pub fn strs(&self, n: &str) -> Result<Strs> {
+        Ok(Strs { o: self.get(&format!("{n}.o"))?, t: self.get(&format!("{n}.t"))? })
+    }
+}
 pub struct Data {
     pub addrs: &'static [Addr],
     pub streets: &'static [Street],
@@ -271,39 +332,27 @@ pub struct Data {
     pub points: &'static [Point],
     pub by_pid: &'static [u32],
     pub alias_of: &'static [[u32; 2]],
+    pub links: &'static [Link],
+    pub link_of: &'static [[u32; 2]], // address, its place in links
     pub ac: Strs,
     pub ac_ref: &'static [u32],
     pub ac_max: &'static [u32],
 }
 impl Data {
     pub fn open(p: &Path) -> Result<Self> {
-        let f = File::open(p).with_context(|| format!("opening {}", p.display()))?;
-        let m: &'static memmap2::Mmap = Box::leak(Box::new(unsafe { memmap2::Mmap::map(&f)? }));
-        if m.len() < 4096 || &m[..8] != MAGIC {
-            bail!("{} is not a geoau data file, or the build was interrupted", p.display());
-        }
-        let u = |o: usize| u64::from_le_bytes(m[o..o + 8].try_into().unwrap()) as usize;
-        let mut s: HashMap<String, &'static [u8]> = HashMap::new();
-        for i in 0..u(8) {
-            let o = 16 + i * 32;
-            let n = String::from_utf8_lossy(&m[o..o + 16]).trim_end_matches('\0').to_string();
-            s.insert(n, m.get(u(o + 16)..u(o + 16) + u(o + 24)).context("data file is cut short")?);
-        }
-        fn a<T: Pod>(s: &HashMap<String, &'static [u8]>, n: &str) -> Result<&'static [T]> {
-            Ok(bytemuck::cast_slice(s.get(n).copied().with_context(|| format!("section {n} missing"))?))
-        }
-        let st = |n: &str| -> Result<Strs> { Ok(Strs { o: a(&s, &format!("{n}.o"))?, t: a(&s, &format!("{n}.t"))? }) };
+        let s = Sections::open(p)?;
+        let st = |n: &str| s.strs(n);
         let (names, loc_names) = (st("names")?, st("loc_names")?);
         let d = Self {
-            addrs: a(&s, "addrs")?,
-            streets: a(&s, "streets")?,
-            locs: a(&s, "locs")?,
-            keys: a(&s, "keys")?,
-            key_at: a(&s, "key_at")?,
-            by_name: a(&s, "by_name")?,
-            name_at: a(&s, "name_at")?,
-            loc_keys: a(&s, "loc_keys")?,
-            pcs: a(&s, "pcs")?,
+            addrs: s.get("addrs")?,
+            streets: s.get("streets")?,
+            locs: s.get("locs")?,
+            keys: s.get("keys")?,
+            key_at: s.get("key_at")?,
+            by_name: s.get("by_name")?,
+            name_at: s.get("name_at")?,
+            loc_keys: s.get("loc_keys")?,
+            pcs: s.get("pcs")?,
             names,
             loc_names,
             disp: st("disp")?,
@@ -316,14 +365,16 @@ impl Data {
             ext: st("ext")?,
             parcel: st("parcel")?,
             meta: st("meta")?,
-            name_typos: Typos { top: a(&s, "nt_top")?, k: a(&s, "nt_k")?, s: names },
-            loc_typos: Typos { top: a(&s, "lt_top")?, k: a(&s, "lt_k")?, s: loc_names },
-            points: a(&s, "points")?,
-            by_pid: a(&s, "by_pid")?,
-            alias_of: a(&s, "alias_of")?,
+            name_typos: Typos { top: s.get("nt_top")?, k: s.get("nt_k")?, s: names },
+            loc_typos: Typos { top: s.get("lt_top")?, k: s.get("lt_k")?, s: loc_names },
+            points: s.get("points")?,
+            by_pid: s.get("by_pid")?,
+            alias_of: s.get("alias_of")?,
+            links: s.get("links")?,
+            link_of: s.get("link_of")?,
             ac: st("ac")?,
-            ac_ref: a(&s, "ac_ref")?,
-            ac_max: a(&s, "ac_max")?,
+            ac_ref: s.get("ac_ref")?,
+            ac_max: s.get("ac_max")?,
         };
         Ok(d)
     }

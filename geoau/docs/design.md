@@ -97,3 +97,17 @@ A set of 500 reference addresses had their street types removed and other damage
 - Suburb answers have a point and a box, and no boundary.
 - Census areas and council areas are not returned. Both need more source data.
 - `geoau build` reads the SQLite copy made by the older system's loader. It should read the G-NAF download directly.
+
+## Landmarks
+
+OpenStreetMap places are in their own file, `places.bin` (55 MB, 446,399 places), so they can be rebuilt weekly without touching addresses, and so the two licences stay apart. Reading the 985 MB Australian extract takes about 20 seconds.
+
+Each name is split into words, and each word lists the names that use it. The words for a place's kind ("station", "supermarket") are indexed with its name. A query is read as a whole name, and as every split into something and where it is. The "where" is itself looked up as a landmark or an address. Penalties are on the address scale, so the better reading wins. Rank comes from the kind of place, its size and whether it has a Wikidata or Wikipedia entry.
+
+`scripts/landmarks.py` runs 84 searches with known answers, and all pass. The list was used for tuning, so expect less on new ones. A typical landmark search took 0.9 ms and 95% took under 6.4 ms. Address accuracy did not change: 99.80% of 120,000 sampled searches.
+
+## Changes over time
+
+`geoau compare` joins two data files by id and writes the differences to `history.db`. Comparing Victoria, August to November 2026, took 5 seconds. Its counts of added (20,969) and retired (4,651) addresses match a separate SQL comparison of the source tables.
+
+G-NAF's ADDRESS_FEATURE files link 234,684 ids into 115,993 addresses, going back to 2018. They are built into the data file, so a search for an old name or number answers with the current address.

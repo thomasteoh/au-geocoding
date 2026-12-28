@@ -1,5 +1,5 @@
 //! The HTTP service.
-use crate::{search::*, site, store::*, text};
+use crate::{history::*, search::*, site, store::*, text};
 use anyhow::Result;
 use axum::{
     Json, Router,
@@ -26,6 +26,7 @@ use std::{
 pub struct App {
     pub e: Engine,
     pub s: Store,
+    pub h: History,
     pub site: site::Site,
     limit: Mutex<HashMap<IpAddr, Use>>,
     batches: tokio::sync::Semaphore,
@@ -81,6 +82,13 @@ fn num<T: std::str::FromStr + PartialOrd + std::fmt::Display>(
     let Some(v) = m.get(k) else { return d.ok_or_else(|| bad(format!("Missing '{k}'."))) };
     v.trim().parse::<T>().ok().filter(|x| *x >= lo && *x <= hi).ok_or_else(|| bad(format!("'{k}' must be a number from {lo} to {hi}.")))
 }
+fn flag(m: &HashMap<String, String>, k: &str) -> Result<bool, Oops> {
+    match m.get(k).map(String::as_str) {
+        None | Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        _ => Err(bad(format!("'{k}' must be true or false."))),
+    }
+}
 const FIELDS: [&str; 6] = ["unit", "number", "street", "suburb", "state", "postcode"];
 /// One line of text from `q`, or from the separate fields.
 fn line(f: &dyn Fn(&str) -> Option<String>) -> Result<String, Oops> {
@@ -126,10 +134,11 @@ fn ms(t: Instant) -> f64 {
 }
 
 impl App {
-    pub fn new(e: Engine, s: Store, site: site::Site, open: bool) -> Self {
+    pub fn new(e: Engine, s: Store, h: History, site: site::Site, open: bool) -> Self {
         Self {
             e,
             s,
+            h,
             site,
             limit: Default::default(),
             batches: tokio::sync::Semaphore::new(2),
@@ -160,10 +169,10 @@ impl App {
 
 async fn search(State(a): S, q: Result<Query<HashMap<String, String>>, axum::extract::rejection::QueryRejection>) -> R {
     let t = Instant::now();
-    let m = args(q, &["q", "unit", "number", "street", "suburb", "state", "postcode", "limit", "format", "log"])?;
+    let m = args(q, &["q", "unit", "number", "street", "suburb", "state", "postcode", "limit", "format", "log", "places"])?;
     let line = line(&|k| m.get(k).cloned())?;
     let n = num(&m, "limit", Some(5usize), 1, 20)?;
-    let r = a.e.search(&line, n);
+    let r = if flag(&m, "places")? { a.e.search(&line, n) } else { a.e.addresses(&line, n).0 };
     a.note("search", &line, &r, m.get("log").is_none_or(|x| x != "false"));
     match m.get("format").map(String::as_str) {
         None | Some("json") => {}
@@ -174,12 +183,12 @@ async fn search(State(a): S, q: Result<Query<HashMap<String, String>>, axum::ext
 }
 async fn suggest(State(a): S, q: Result<Query<HashMap<String, String>>, axum::extract::rejection::QueryRejection>) -> R {
     let t = Instant::now();
-    let m = args(q, &["q", "limit"])?;
+    let m = args(q, &["q", "limit", "places"])?;
     let q = m.get("q").map(|s| s.trim()).unwrap_or("");
     if q.len() > 300 {
         return Err(bad("The query is longer than 300 bytes."));
     }
-    let r = if q.is_empty() { vec![] } else { a.e.suggest(q, num(&m, "limit", Some(6usize), 1, 20)?) };
+    let r = if q.is_empty() { vec![] } else { a.e.suggest(q, num(&m, "limit", Some(6usize), 1, 20)?, flag(&m, "places")?) };
     a.s.send(Event::Count { endpoint: "suggest", outcome: if r.is_empty() { "not_found" } else { "ok" } });
     Ok(Json(json!({ "query": q, "results": r, "took_ms": ms(t) })).into_response())
 }
@@ -204,6 +213,56 @@ async fn address(State(a): S, Path(id): Path<String>) -> R {
         a.e.by_id(&id.to_ascii_uppercase())
             .ok_or_else(|| Oops(StatusCode::NOT_FOUND, "no_such_address", format!("No address has the id '{id}'.")))?;
     Ok(Json(a.e.address(i)).into_response())
+}
+fn broke(e: anyhow::Error) -> Oops {
+    tracing::error!("history: {e:#}");
+    Oops(StatusCode::INTERNAL_SERVER_ERROR, "internal", "The history could not be read.".into())
+}
+/// Runs a history query off the async threads.
+async fn look<T: Send + 'static>(a: Arc<App>, f: impl FnOnce(&App) -> Result<T> + Send + 'static) -> Result<T, Oops> {
+    tokio::task::spawn_blocking(move || f(&a)).await.map_err(|e| broke(e.into()))?.map_err(broke)
+}
+async fn history(State(a): S, Path(id): Path<String>) -> R {
+    a.s.send(Event::Count { endpoint: "history", outcome: "ok" });
+    let id = id.to_ascii_uppercase();
+    let k = id.clone();
+    let v = look(a.clone(), move |a| a.h.address(&a.e, &k)).await?;
+    v.map(|v| Json(v).into_response())
+        .ok_or_else(|| Oops(StatusCode::NOT_FOUND, "no_such_address", format!("No address has the id '{id}'.")))
+}
+async fn releases(State(a): S) -> R {
+    a.s.send(Event::Count { endpoint: "releases", outcome: "ok" });
+    Ok(Json(look(a.clone(), |a| a.h.releases(&a.e)).await?).into_response())
+}
+async fn changes(State(a): S, q: Result<Query<HashMap<String, String>>, axum::extract::rejection::QueryRejection>) -> R {
+    let m = args(q, &["since", "state", "type", "limit", "after"])?;
+    let since = m.get("since").map(|s| s.trim()).ok_or_else(|| bad("Missing 'since'. Send a date or a release, such as 2026-11."))?;
+    let ok = since.is_ascii()
+        && matches!(since.len(), 7 | 10)
+        && since.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
+        && ("01"..="12").contains(&&since[5..7]);
+    if !ok {
+        return Err(bad("'since' must look like 2026-11 or 2026-11-30."));
+    }
+    let state = match m.get("state") {
+        Some(s) => {
+            Some(text::STATES[text::state_tail(&text::tokens(s, false)).ok_or_else(|| bad(format!("Unknown state '{s}'.")))?.0 as usize])
+        }
+        None => None,
+    };
+    let mut kinds = vec![];
+    for t in m.get("type").into_iter().flat_map(|t| t.split(',')).map(str::trim).filter(|t| !t.is_empty()) {
+        kinds.push(*KINDS.iter().find(|k| **k == t).ok_or_else(|| bad(format!("Unknown type '{t}'. Use {}.", KINDS.join(", "))))?);
+    }
+    let f = Filter {
+        since: since[..7].into(),
+        state,
+        kinds,
+        after: num(&m, "after", Some(0i64), 0, i64::MAX)?,
+        limit: num(&m, "limit", Some(100usize), 1, 1000)?,
+    };
+    a.s.send(Event::Count { endpoint: "changes", outcome: "ok" });
+    Ok(Json(look(a.clone(), move |a| a.h.changes(&a.e, &f)).await?).into_response())
 }
 async fn suburbs(State(a): S, q: Result<Query<HashMap<String, String>>, axum::extract::rejection::QueryRejection>) -> R {
     let m = args(q, &["q", "state", "limit"])?;
@@ -238,7 +297,14 @@ async fn feedback(State(a): S, b: Bytes) -> R {
 
 #[derive(Clone, Copy)]
 struct Keyed(bool);
-async fn batch(State(a): S, axum::Extension(Keyed(keyed)): axum::Extension<Keyed>, h: HeaderMap, b: Bytes) -> R {
+async fn batch(
+    State(a): S,
+    q: Result<Query<HashMap<String, String>>, axum::extract::rejection::QueryRejection>,
+    axum::Extension(Keyed(keyed)): axum::Extension<Keyed>,
+    h: HeaderMap,
+    b: Bytes,
+) -> R {
+    let places = flag(&args(q, &["places"])?, "places")?;
     let _p = a.batches.acquire().await.map_err(|_| bad("shutting down"))?;
     let csv = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("text/csv"));
     let cap = move |n: usize| -> Result<(), Oops> {
@@ -259,7 +325,7 @@ async fn batch(State(a): S, axum::Extension(Keyed(keyed)): axum::Extension<Keyed
         let one = |q: &Result<String, Oops>| -> Result<Answer, String> {
             match q {
                 Ok(q) => {
-                    let r = a.e.search(q, 1);
+                    let r = if places { a.e.search(q, 1) } else { a.e.addresses(q, 1).0 };
                     a.note("batch", q, &r, true);
                     Ok(r)
                 }
@@ -475,6 +541,9 @@ pub fn router(a: Arc<App>) -> Router {
         .route("/suggest", get(suggest))
         .route("/reverse", get(reverse))
         .route("/address/{id}", get(address))
+        .route("/address/{id}/history", get(history))
+        .route("/changes", get(changes))
+        .route("/releases", get(releases))
         .route("/suburbs", get(suburbs))
         .route("/batch", post(batch))
         .route("/feedback", post(feedback))
@@ -485,7 +554,7 @@ pub fn router(a: Arc<App>) -> Router {
         .nest("/v1", api)
         .route(
             "/healthz",
-            get(|State(a): S| async move { Json(json!({ "status": "ok", "data": a.e.d.meta.get(0), "addresses": a.e.current })) }),
+            get(|State(a): S| async move { Json(json!({ "status": "ok", "data": a.e.d.meta.get(0), "addresses": a.e.current, "landmarks": a.e.places.as_ref().map(|p| p.spots.len()), "map": a.e.places.as_ref().map(|p| p.meta.get(0)) })) }),
         )
         .route(
             "/metrics",

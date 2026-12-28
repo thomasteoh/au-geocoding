@@ -9,14 +9,14 @@ use std::collections::HashMap;
 macro_rules! docs { ($($slug:literal $title:literal $group:literal),* $(,)?) => { const DOCS: &[(&str, &str, &str, &str)] = &[$(($slug, $title, $group, include_str!(concat!("../site/docs/", $slug, ".md")))),*]; } }
 docs! {
     "quickstart" "Quickstart" "Start", "results" "Reading a result" "Start", "keys" "Keys and limits" "Start",
-    "search" "Search" "Endpoints", "suggest" "Autocomplete" "Endpoints", "reverse" "Reverse lookup" "Endpoints", "batch" "Batch and CSV" "Endpoints", "suburbs" "Suburbs and postcodes" "Endpoints", "address" "Address by id" "Endpoints", "feedback" "Report a wrong answer" "Endpoints",
+    "search" "Search" "Endpoints", "landmarks" "Landmarks and businesses" "Endpoints", "suggest" "Autocomplete" "Endpoints", "reverse" "Reverse lookup" "Endpoints", "batch" "Batch and CSV" "Endpoints", "suburbs" "Suburbs and postcodes" "Endpoints", "address" "Address by id" "Endpoints", "changes" "Changes over time" "Endpoints", "feedback" "Report a wrong answer" "Endpoints",
     "moving" "Moving from another service" "Reference", "errors" "Errors" "Reference", "data" "Data and licence" "Reference", "privacy" "What is logged" "Reference", "running" "Running a server" "Reference",
 }
 pub struct Site {
     pages: HashMap<String, String>,
 }
 impl Site {
-    pub fn new(count: usize, release: &str) -> Self {
+    pub fn new(count: usize, landmarks: usize, release: &str) -> Self {
         let shell = include_str!("../site/shell.html");
         let millions = format!("{:.1} million", count as f64 / 1e6);
         let fill = |title: &str, class: &str, body: &str| {
@@ -25,6 +25,7 @@ impl Site {
                 .replace("{{class}}", class)
                 .replace("{{body}}", body)
                 .replace("{{count}}", &millions)
+                .replace("{{landmarks}}", &format!("{},000", landmarks / 1000))
                 .replace("{{release}}", release)
         };
         let mut pages = HashMap::new();

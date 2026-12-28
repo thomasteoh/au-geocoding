@@ -35,3 +35,5 @@ curl -H "Authorization: Bearer YOUR_KEY" -H "Content-Type: application/json" "ht
 Each entry in `results` has a `status` and one `result`. A row geoau can't read gets the status `error` and a `message`, and the other rows carry on.
 
 The largest request is 20 MB.
+
+Add `?places=false` to the URL to match addresses only. Do this when you are cleaning a list of street addresses.

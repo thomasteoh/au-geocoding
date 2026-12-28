@@ -11,6 +11,7 @@ Finds addresses, streets, suburbs, postcodes, intersections and G-NAF ids. You d
 | `limit` | The most results to return, 1 to 20. The default is 5. |
 | `format` | `json`, or `geojson` for mapping tools. |
 | `log` | `false` keeps this query out of the [difficult search log](/docs/privacy). |
+| `places` | Send `false` to leave out [landmarks and businesses](/docs/landmarks). |
 
 ## What it understands
 

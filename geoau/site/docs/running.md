@@ -12,6 +12,8 @@ geoau serve --listen 127.0.0.1:8080
 | Setting | Environment variable | Default |
 |---|---|---|
 | `--data` | `GEOAU_DATA` | `data/geoau.bin` |
+| `--places` | `GEOAU_PLACES` | `data/places.bin` |
+| `--history` | `GEOAU_HISTORY` | `data/history.db` |
 | `--db` | `GEOAU_DB` | `data/geoau.db` |
 | `--listen` | `GEOAU_LISTEN` | `127.0.0.1:8080` |
 | `--require-key` | `GEOAU_REQUIRE_KEY` | off |
@@ -27,6 +29,18 @@ geoau key add "Billing system"
 geoau key list
 geoau key revoke "Billing system"
 ```
+
+## Updating the data
+
+`scripts/refresh-places.sh` downloads the current OpenStreetMap extract for Australia and rebuilds the landmarks. It takes a few minutes and suits a weekly job.
+
+For a new G-NAF release:
+
+```
+scripts/new-release.sh gnaf.db "path/to/G-NAF/Standard" "G-NAF February 2027"
+```
+
+This builds the new data file, records what changed since the current one, and puts the new file in place. It keeps the old file until you delete it. The `Standard` folder holds the files that link old addresses to new ones. Restart the server afterwards.
 
 ## Improving results
 

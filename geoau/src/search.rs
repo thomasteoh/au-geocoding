@@ -3,6 +3,7 @@
 //! needs the fewest corrections wins. Lookups take microseconds, so this is cheap.
 use crate::{
     file::*,
+    places::{Places, words},
     reverse::{M_PER_UNIT, Near},
     text::*,
 };
@@ -16,6 +17,7 @@ pub struct Engine {
     loc_letters: Vec<u32>,
     /// Addresses in current use, which leaves out the retired ones.
     pub current: usize,
+    pub places: Option<Places>,
 }
 /// Which letters a name has. Names whose letters differ too much cannot be two edits apart.
 fn letters(s: &str) -> u32 {
@@ -147,6 +149,21 @@ pub struct Place {
     pub main_address_id: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub retired: bool,
+    /// For a retired address: the address it became.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<Box<Place>>,
+    /// Set when the search named an earlier version of this address. It is the id of that version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub former_id: Option<String>,
+    /// For landmarks and businesses, which come from OpenStreetMap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nearest_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub osm_id: Option<String>,
 }
 #[derive(Serialize, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -403,7 +420,7 @@ impl Engine {
         }
         let loc_letters = (0..d.loc_names.len() as u32).map(|i| letters(d.loc_names.get(i))).collect();
         let current = d.addrs.par_iter().filter(|a| !a.retired()).count();
-        Self { d, abbr, loc_letters, current }
+        Self { d, abbr, loc_letters, current, places: None }
     }
     fn ext(&self, a: &Addr) -> Ext<'static> {
         if a.ext == 0 { Ext(vec![]) } else { Ext(self.d.ext.get(a.ext).split('\t').collect()) }
@@ -933,22 +950,54 @@ impl Engine {
         }
     }
 
+    /// Finds an address, street, suburb or postcode, or failing those a landmark or business.
     pub fn search(&self, q: &str, limit: usize) -> Answer {
+        let (mut a, mut pen) = self.addresses(q, limit);
+        if let Some(p) = self.better_than_suburb(q, &a) {
+            a.results.insert(0, p);
+            a.results.truncate(limit);
+            a.status = Status::Ok;
+            return a;
+        }
+        // "Westfield Doncaster" could be Westfield Drive, but nobody said Drive.
+        if a.results
+            .first()
+            .is_some_and(|p| p.kind == "street" && p.matched.as_ref().is_some_and(|m| matches!(m.street_type, None | Some(M::Inferred))))
+        {
+            pen += 5.0;
+        }
+        // Text that starts with a house number is an address if any street fits it, unlike "7 eleven richmond".
+        let numbered = || head(&tokens(q, true), 0).0.numbered();
+        if pen <= 1.9 || self.places.is_none() || (pen <= 24.0 || a.results.first().is_some_and(|p| p.kind == "street")) && numbered() {
+            return a;
+        }
+        // Text that reads as a suburb and nothing else is one, unless a landmark has just that name.
+        if a.results.first().is_some_and(|p| {
+            p.kind == "suburb"
+                && p.matched.as_ref().is_some_and(|m| m.street.is_none())
+                && !p.notes.iter().any(|n| n.starts_with("Ignored"))
+        }) {
+            pen = pen.min(6.0);
+        }
+        self.landmarks(q, limit, pen).unwrap_or(a)
+    }
+    /// The answer, and the penalty of the best result: 0 is a perfect fit.
+    pub fn addresses(&self, q: &str, limit: usize) -> (Answer, f32) {
         let mut t = tokens(q, true);
         t.truncate(40);
         while t.last().is_some_and(|x| x.len() == 1 && !x.as_bytes()[0].is_ascii_alphanumeric()) {
             t.pop();
         }
         if t.is_empty() {
-            return Answer { status: Status::NotFound, results: vec![] };
+            return (Answer { status: Status::NotFound, results: vec![] }, 99.0);
         }
         if t.len() == 1
             && let Some(a) = self.by_id(&t[0]).or_else(|| self.by_id(&q.trim().to_ascii_uppercase()))
         {
-            return Answer { status: Status::Ok, results: vec![Place { confidence: Some(Confidence::Exact), ..self.address(a) }] };
+            return (Answer { status: Status::Ok, results: vec![Place { confidence: Some(Confidence::Exact), ..self.address(a) }] }, 0.0);
         }
         if let Some(p) = self.corner(&t) {
-            return Answer { status: Status::Ok, results: vec![p] };
+            return (Answer { status: Status::Ok, results: vec![p] }, 0.0);
         }
         let mut c: Vec<Cand> = vec![];
         let mut hd = Head::default();
@@ -985,7 +1034,7 @@ impl Engine {
         self.answer(c, &hd, limit)
     }
 
-    fn answer(&self, mut c: Vec<Cand>, h: &Head, limit: usize) -> Answer {
+    fn answer(&self, mut c: Vec<Cand>, h: &Head, limit: usize) -> (Answer, f32) {
         let d = &self.d;
         c.retain(|x| x.pen < 75.0);
         let size = |x: &Cand| match x.at {
@@ -1009,7 +1058,7 @@ impl Engine {
                 o.push(x);
             }
         }
-        let Some(first) = o.first() else { return Answer { status: Status::NotFound, results: vec![] } };
+        let Some(first) = o.first() else { return (Answer { status: Status::NotFound, results: vec![] }, 99.0) };
         let pos = |x: &Cand| {
             let p = self.place(x, h);
             p.location
@@ -1021,7 +1070,7 @@ impl Engine {
         let rival = o[1..].iter().find(|x| x.pen < first.pen + 4.0 && far(x));
         // One Melbourne is far larger than the rest; two Richmonds are not.
         let ambiguous = rival.is_some_and(|r| !(matches!((first.at, r.at), (At::Loc(_), At::Loc(_))) && size(first) > 20 * size(r)));
-        let results: Vec<Place> = o
+        let mut results: Vec<Place> = o
             .iter()
             .take(limit)
             .map(|x| {
@@ -1042,11 +1091,21 @@ impl Engine {
                 if p.retired && matches!(k, Confidence::Exact | Confidence::High) {
                     k = Confidence::Medium;
                 }
+                if p.former_id.is_some() && k == Confidence::Exact {
+                    k = Confidence::High;
+                }
                 p.confidence = Some(k);
                 p
             })
             .collect();
-        Answer { status: if ambiguous { Status::Ambiguous } else { Status::Ok }, results }
+        // An old version and the current one can both match.
+        let mut ids = vec![];
+        results.retain(|p| {
+            let new = p.id.is_none() || !ids.contains(&p.id);
+            ids.push(p.id.clone());
+            new
+        });
+        (Answer { status: if ambiguous { Status::Ambiguous } else { Status::Ok }, results }, first.pen)
     }
 
     fn place(&self, c: &Cand, h: &Head) -> Place {
@@ -1096,7 +1155,7 @@ impl Engine {
         let m = &c.m;
         let sub = p.parts.suburb.clone();
         if p.retired {
-            notes.push(RETIRED.into());
+            notes.append(&mut p.notes);
         }
         if h.po_box {
             notes.push("PO boxes have no street location, so this is the area".into());
@@ -1154,14 +1213,36 @@ impl Engine {
         }
         p.matched = Some(m.clone());
         p.notes = notes;
+        // A search for an old name or number answers with the address as it is now.
+        if let (Some(n), Some(id), true) = (p.replaced_by.take(), &p.id, matches!(c.at, At::Addr(_))) {
+            let now = format!("Now {}", n.address);
+            let mut notes: Vec<String> = p.notes.into_iter().filter(|x| *x != now).collect();
+            notes.push(if n.address == p.address {
+                "G-NAF has given this address a new id".into()
+            } else {
+                format!("{} is now {}", p.address, n.address)
+            });
+            return Place { matched: p.matched, former_id: Some(id.clone()), notes, ..*n };
+        }
         p
+    }
+    /// Every version of an address that has had more than one id, oldest first.
+    pub fn versions(&self, i: u32) -> &'static [Link] {
+        let d = &self.d;
+        let Ok(k) = d.link_of.binary_search_by_key(&i, |x| x[0]) else { return &[] };
+        let g = d.links[d.link_of[k][1] as usize].group;
+        &d.links[d.links.partition_point(|l| l.group < g)..d.links.partition_point(|l| l.group <= g)]
+    }
+    /// The current address that a retired one became.
+    pub fn latest(&self, i: u32) -> Option<u32> {
+        self.versions(i).last().map(|l| l.addr).filter(|n| *n != i && !self.d.addrs[*n as usize].retired())
     }
 
     // ---- places ----
     fn ll(lat: i32, lon: i32) -> LatLon {
         LatLon { lat: lat as f64 / 1e7, lon: lon as f64 / 1e7 }
     }
-    fn id_text(a: &Addr) -> String {
+    pub fn id_text(a: &Addr) -> String {
         format!("{}{:09}", PIDS[(a.flags & 15) as usize], a.pid)
     }
     fn street_text(&self, s: &Street) -> String {
@@ -1174,7 +1255,7 @@ impl Engine {
         }
         o
     }
-    fn line(&self, p: &Parts) -> String {
+    pub fn line(&self, p: &Parts) -> String {
         let mut o = String::new();
         if !p.unit.is_empty() {
             o.push_str(&p.unit);
@@ -1207,7 +1288,7 @@ impl Engine {
             ..Default::default()
         }
     }
-    fn blank(kind: &'static str, location: LatLon, accuracy: &'static str, parts: Parts) -> Place {
+    pub fn blank(kind: &'static str, location: LatLon, accuracy: &'static str, parts: Parts) -> Place {
         Place {
             id: None,
             kind,
@@ -1223,6 +1304,12 @@ impl Engine {
             parcel: None,
             main_address_id: None,
             retired: false,
+            replaced_by: None,
+            former_id: None,
+            name: None,
+            category: None,
+            nearest_address: None,
+            osm_id: None,
         }
     }
     pub fn address(&self, i: u32) -> Place {
@@ -1266,7 +1353,14 @@ impl Engine {
         }
         if a.retired() {
             o.retired = true;
-            o.notes.push(RETIRED.into());
+            match self.latest(i) {
+                Some(n) => {
+                    let n = self.address(n);
+                    o.notes.push(format!("Now {}", n.address));
+                    o.replaced_by = Some(Box::new(n));
+                }
+                None => o.notes.push(RETIRED.into()),
+            }
         }
         o
     }
@@ -1524,7 +1618,7 @@ impl Engine {
     }
 
     // ---- autocomplete ----
-    pub fn suggest(&self, q: &str, limit: usize) -> Vec<Place> {
+    pub fn suggest(&self, q: &str, limit: usize, places: bool) -> Vec<Place> {
         let mut t = tokens(q, true);
         t.truncate(20);
         let d = &self.d;
@@ -1625,8 +1719,43 @@ impl Engine {
         for p in o.iter_mut() {
             p.matched = None;
         }
+        if let (Some(pl), false) = (self.places.as_ref().filter(|_| places), h.numbered()) {
+            let near = pl.starts(&words(q).join(" "), limit);
+            // Well-known places go next to the best suburb or above streets; the rest fill what is left.
+            let known = near.iter().filter(|x| x.0 > 35).take(3).count();
+            let top = near.first().is_some_and(|x| x.0 > 70) && o.first().is_none_or(|p| p.kind != "suburb");
+            let k = !top as usize;
+            o.truncate(limit - known.min(limit));
+            for (i, x) in near.iter().take(known).enumerate() {
+                o.insert((k + i).min(o.len()), self.spot(pl, x.1));
+            }
+            for x in near.iter().skip(known).take(limit.saturating_sub(o.len())) {
+                o.push(self.spot(pl, x.1));
+            }
+            let mut seen = vec![];
+            o.retain(|p| {
+                let new = !seen.contains(&p.address);
+                seen.push(p.address.clone());
+                new
+            });
+            // "coles tunst": finish the last word, then read it as a search.
+            if o.is_empty()
+                && let Some((rest, last)) = q.trim_end().rsplit_once(' ')
+                && last.len() >= 3
+            {
+                for w in pl.complete(last) {
+                    if let Some(a) = self.landmarks(&format!("{rest} {w}"), limit, 20.0) {
+                        o.extend(a.results);
+                    }
+                    if o.len() >= limit {
+                        break;
+                    }
+                }
+                o.truncate(limit);
+            }
+        }
         if o.is_empty() {
-            o = self.search(q, limit).results;
+            o = if places { self.search(q, limit) } else { self.addresses(q, limit).0 }.results;
             o.retain(|p| !p.retired && p.matched.as_ref().is_none_or(|m| m.street != Some(M::NotFound)));
             if o.is_empty() {
                 o = spare.into_iter().map(|s| self.street(s)).collect();
@@ -1651,7 +1780,10 @@ fn part_of(a: &str, b: &str) -> bool {
 
 /// Takes country, state and postcode off the end. A full state name may also be part of a place
 /// (Mount Victoria), so that reading is kept too.
-fn tails(mut w: Vec<String>, numbered: bool) -> Vec<(Vec<String>, Option<u8>, Option<u16>)> {
+pub fn is_metro(p: &Parts) -> bool {
+    METRO.contains(&(p.suburb.as_str(), p.state.as_str()))
+}
+pub fn tails(mut w: Vec<String>, numbered: bool) -> Vec<(Vec<String>, Option<u8>, Option<u16>)> {
     let (mut st, mut pc) = (None, None);
     let mut other = None;
     loop {
