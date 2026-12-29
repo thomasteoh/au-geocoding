@@ -42,6 +42,8 @@ jobs:
   image:
     needs: test
     strategy:
+      # Each processor type reports its own result.
+      fail-fast: false
       matrix:
         include:
           - { arch: amd64, runner: ubuntu-24.04 }
@@ -57,10 +59,13 @@ jobs:
         run: docker buildx build --load -t geoau:test geoau
       - name: Check that it starts, and says that it has no data
         run: |
-          docker run -d --name t --read-only --cap-drop ALL -v t:/data -p 127.0.0.1:8080:8080 geoau:test
+          # Docker refuses names of a single letter.
+          docker run -d --name geoau-test --read-only --cap-drop ALL -v geoau-test:/data -p 127.0.0.1:8080:8080 geoau:test
+          trap 'docker logs geoau-test' EXIT
           for i in $(seq 20); do curl -s -o body -w '%{http_code}' localhost:8080/healthz > code && break; sleep 1; done
-          cat body; test "$(cat code)" = 503 && grep -q no_data body
-          docker stop -t 10 t && test "$(docker inspect -f '{{.State.ExitCode}}' t)" = 0
+          cat body; test "$(cat code)" = 503; grep -q no_data body
+          docker stop -t 10 geoau-test
+          test "$(docker inspect -f '{{.State.ExitCode}}' geoau-test)" = 0
       - if: github.event_name != 'pull_request'
         uses: docker/login-action@783ae9cac559640a24c9212dfa6cd9e998252f9a
         with:
