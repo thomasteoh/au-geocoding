@@ -1,21 +1,21 @@
-# What is logged
+# Logging
 
-geoau keeps the searches it had trouble with, so they can be fixed.
+Queries that do not produce a confident result are logged to support improvements to matching.
 
-| Kept | For how long |
+| Record | Retention |
 |---|---|
-| The text of a search that came back `medium`, `low`, `ambiguous` or `not_found`, with its best answer and how many times it was sent | 90 days |
-| Anything you send to [feedback](/docs/feedback) | 90 days |
-| Daily totals for each endpoint and result | Until deleted |
+| Text of searches that returned `medium`, `low`, `ambiguous` or `not_found`, with the best result and a count | 90 days |
+| [Feedback](/docs/feedback) submissions | 90 days |
+| Daily totals by endpoint and result | Until deleted |
 
-These records don't include your IP address, your key or the time of day. Searches answered `exact` or `high` aren't kept, and neither is anything sent to autocomplete, reverse lookup or suburbs.
+These records exclude IP addresses, keys and the time of day. Searches that returned `exact` or `high`, and all autocomplete, reverse geocoding and suburb requests, are not logged.
 
-An address can still identify someone. Add `log=false` to a search to leave it out.
+An address can identify a person. `log=false` excludes a search from the log.
 
 ```
 curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/search?q=12+smith+st+nowhere&log=false"
 ```
 
-Batches follow the same rules and don't have the `log` option yet.
+Batch requests follow the same rules. The `log` parameter is not available for batches.
 
-This page covers geoau itself. A web server or proxy in front of it may keep its own logs.
+This page covers geoau only. A web server or proxy in front of it may keep separate logs.

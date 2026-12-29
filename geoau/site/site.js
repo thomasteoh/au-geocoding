@@ -2,7 +2,6 @@
 const $ = (s, r = document) => r.querySelector(s);
 document.querySelectorAll(".host").forEach(e => { e.textContent = location.host; });
 for (const c of document.querySelectorAll("pre code")) c.innerHTML = c.innerHTML.replaceAll("https://HOST", location.origin);
-{ const c = $("#curl"); if (c) c.innerHTML = c.innerHTML.replace("https://", location.protocol + "//"); }
 const copy = (b, t) => { b.onclick = async () => { await navigator.clipboard.writeText(t()); b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy"; }, 1500); }; };
 document.querySelectorAll("[data-copy]").forEach(b => copy(b, () => $(b.dataset.copy).textContent));
 document.querySelectorAll(".prose pre").forEach(p => { const d = document.createElement("div"), b = document.createElement("button"); d.className = "code"; p.replaceWith(d); b.type = "button"; b.textContent = "Copy"; d.append(p, b); copy(b, () => p.textContent); });
@@ -13,13 +12,13 @@ if (form) {
   const get = async u => { const r = await fetch(u), j = await r.json(); if (!r.ok) throw new Error(j.error?.message || "The search failed."); return j; };
   const close = () => { list.hidden = true; q.setAttribute("aria-expanded", "false"); q.removeAttribute("aria-activedescendant"); at = -1; };
   const mark = i => { at = i; [...list.children].forEach((e, k) => e.setAttribute("aria-selected", k === i)); if (i >= 0) { q.setAttribute("aria-activedescendant", "o" + i); q.value = items[i].address; } };
-  const WORDS = { exact: "matched", alias: "known by another name", corrected: "corrected", in_range: "part of a range", inferred: "filled in", not_found: "not found", conflict: "does not agree" };
-  const SURE = { exact: "Exact match.", high: "High confidence.", medium: "Medium confidence. Check before using.", low: "Low confidence. Needs a person to check." };
+  const WORDS = { exact: "matched", alias: "known by another name", corrected: "corrected", in_range: "part of a range", inferred: "derived", not_found: "not found", conflict: "conflicts" };
+  const SURE = { exact: "Exact match.", high: "High confidence.", medium: "Medium confidence. Confirmation recommended.", low: "Low confidence. Manual review required." };
   const TONE = { exact: "exact", alias: "exact", in_range: "exact", corrected: "medium", inferred: "medium", not_found: "low", conflict: "low" };
   const show = (d, many) => {
     out.replaceChildren(); const p = d.results[0];
-    if (!p) { out.append(el("p", "say not_found", "Nothing found. Check the spelling, or add a suburb or postcode.")); return; }
-    if (many) { out.append(el("p", "say", "Several places fit. Which one?")); const u = el("ul", "others"); for (const r of d.results) { const b = el("button", "", r.address); if (r.category) b.append(el("small", "", r.category)); b.type = "button"; b.onclick = () => show({ ...d, results: [r] }); const l = el("li"); l.append(b); u.append(l); } out.append(u); }
+    if (!p) { out.append(el("p", "say not_found", "No match found.")); return; }
+    if (many) { out.append(el("p", "say", "Several matches.")); const u = el("ul", "others"); for (const r of d.results) { const b = el("button", "", r.address); if (r.category) b.append(el("small", "", r.category)); b.type = "button"; b.onclick = () => show({ ...d, results: [r] }); const l = el("li"); l.append(b); u.append(l); } out.append(u); }
     else {
       const [a, b] = p.address.split(/, (?=[^,]*$)/), s = el("div", "sign", b ? a : p.address); if (b) s.append(el("small", "", b)); out.append(s);
       const c = el("p", "say"); if (p.confidence) c.append(el("span", "level " + p.confidence, SURE[p.confidence])); if (p.distance_m != null) c.append(`${p.distance_m} m from that point.`); out.append(c);
@@ -28,7 +27,7 @@ if (form) {
       if (p.notes) { const u = el("ul", "notes"); p.notes.forEach(n => u.append(el("li", "", n))); out.append(u); }
       const { lat, lon } = p.location, m = el("p", "meta", `${lat.toFixed(6)}, ${lon.toFixed(6)}, ${p.accuracy === "place" ? "from " + (p.source || "OpenStreetMap") : "placed at the " + p.accuracy}. `), l = el("a", "", "Open a map"); l.href = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=18/${lat}/${lon}`; l.rel = "noopener noreferrer"; m.append(l); out.append(m);
     }
-    const x = el("details"); x.append(el("summary", "", `See the response (${d.took_ms} ms on the server)`)); const pre = el("pre"); pre.append(el("code", "", JSON.stringify(d, null, 2))); x.append(pre); out.append(x);
+    const x = el("details"); x.append(el("summary", "", `JSON response (${d.took_ms} ms)`)); const pre = el("pre"); pre.append(el("code", "", JSON.stringify(d, null, 2))); x.append(pre); out.append(x);
   };
   const run = async t => { const n = ++turn; clearTimeout(timer); close(); if (!t.trim()) return; const c = t.match(/^\s*(-?\d+\.\d+)[,\s]+(\d+\.\d+)\s*$/);
     try { const d = await get(c ? `/v1/reverse?lat=${c[1]}&lon=${c[2]}` : "/v1/search?q=" + encodeURIComponent(t)); if (n === turn) show(d, d.status === "ambiguous"); } catch (e) { if (n === turn) out.replaceChildren(el("p", "say not_found", e.message)); } };

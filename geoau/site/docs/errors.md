@@ -1,20 +1,20 @@
 # Errors
 
-Errors have an HTTP status and a short code. The message says what to change.
+An error has an HTTP status, a code and a message describing the correction required.
 
 ```json
 { "error": { "code": "bad_request", "message": "Unknown parameter 'limt'. This endpoint takes q, limit.", "docs": "/docs/errors" } }
 ```
 
-| HTTP | Code | What happened |
+| HTTP | Code | Cause |
 |---|---|---|
-| 400 | `bad_request` | Something is missing, misspelt or out of range. |
-| 401 | `bad_key` | The key is wrong or was revoked. |
+| 400 | `bad_request` | A parameter is missing, unrecognised or out of range. |
+| 401 | `bad_key` | The key is invalid or revoked. |
 | 401 | `key_required` | No key was sent. |
-| 404 | `no_such_address` | No address has that id. |
-| 404 | `no_such_endpoint` | The URL is wrong. |
-| 413 | `too_many_rows` | The batch is over your limit. |
-| 429 | `slow_down` | You've passed the limit for calls without a key. Wait for `Retry-After` seconds. |
-| 500 | `internal` | Something broke here. Retry once. |
+| 404 | `no_such_address` | No address has the given id. |
+| 404 | `no_such_endpoint` | The path does not exist. |
+| 413 | `too_many_rows` | The batch exceeds the row limit. |
+| 429 | `slow_down` | The limit for requests without a key was exceeded. `Retry-After` gives the wait in seconds. |
+| 500 | `internal` | Server error. The request can be retried once. |
 
-A search that finds nothing is not an error. It returns HTTP 200 with the status `not_found`.
+A search without a match is not an error. It returns HTTP 200 with the status `not_found`.

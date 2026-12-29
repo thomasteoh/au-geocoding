@@ -273,6 +273,9 @@ fn postal(t: &[String]) -> usize {
     }
     0
 }
+fn corner_word(w: &String) -> bool {
+    matches!(w.as_str(), "THE" | "CNR" | "CRN" | "CORNER" | "OF" | "INTERSECTION" | "JUNCTION" | "BETWEEN")
+}
 fn opens(t: &[String], i: usize) -> bool {
     t.get(i).is_some_and(|w| {
         w == "LOT"
@@ -403,19 +406,19 @@ impl Ext<'_> {
     }
 }
 
-struct LocHyp {
-    loc: u32,
-    start: usize,
-    pen: f32,
-    m: M,
-    extra: Vec<String>,
+pub struct LocHyp {
+    pub loc: u32,
+    pub start: usize,
+    pub pen: f32,
+    pub m: M,
+    pub extra: Vec<String>,
 }
-struct StHyp {
-    text: String,
-    typ: Option<u16>,
-    sfx: Option<&'static str>,
-    pen: f32,
-    extra: Vec<String>,
+pub struct StHyp {
+    pub text: String,
+    pub typ: Option<u16>,
+    pub sfx: Option<&'static str>,
+    pub pen: f32,
+    pub extra: Vec<String>,
 }
 
 impl Engine {
@@ -436,18 +439,18 @@ impl Engine {
     fn unit_text(&self, a: &Addr, e: &Ext) -> String {
         if a.flat == 0 { format!("{}{}", e.g(3), e.g(4)) } else { format!("{}{}{}", e.g(3), a.flat, e.g(4)) }
     }
-    fn keys_named(&self, l: u32, n: u32) -> &'static [Key] {
+    pub fn keys_named(&self, l: u32, n: u32) -> &'static [Key] {
         let k = self.d.loc_streets(l);
         let a = k.partition_point(|k| k.name < n);
         let b = a + k[a..].partition_point(|k| k.name == n);
         &k[a..b]
     }
-    fn named(&self, n: u32) -> impl Iterator<Item = &'static Key> + use<> {
+    pub fn named(&self, n: u32) -> impl Iterator<Item = &'static Key> + use<> {
         let d = &self.d;
         let k = d.keys;
         d.by_name[d.name_at[n as usize] as usize..d.name_at[n as usize + 1] as usize].iter().map(move |i| &k[*i as usize])
     }
-    fn in_postcode(&self, l: u32, pc: u16) -> bool {
+    pub fn in_postcode(&self, l: u32, pc: u16) -> bool {
         let p = self.d.pcs;
         let a = p.partition_point(|x| x.pc < pc);
         p[a..].iter().take_while(|x| x.pc == pc).any(|x| x.loc == l)
@@ -460,7 +463,7 @@ impl Engine {
     }
 
     /// How well suburb l agrees with the state and postcode in the query.
-    fn region(&self, l: u32, st: Option<u8>, pc: Option<u16>, m: &mut Match) -> f32 {
+    pub fn region(&self, l: u32, st: Option<u8>, pc: Option<u16>, m: &mut Match) -> f32 {
         let x = &self.d.locs[l as usize];
         let mut p = 0.0;
         let pc_ok = pc.map(|c| c == x.pc || self.in_postcode(l, c));
@@ -480,7 +483,7 @@ impl Engine {
         p
     }
 
-    fn suburbs(&self, w: &[String]) -> Vec<LocHyp> {
+    pub fn suburbs(&self, w: &[String]) -> Vec<LocHyp> {
         let d = &self.d;
         let n = w.len();
         let mut o: Vec<LocHyp> = vec![];
@@ -546,7 +549,7 @@ impl Engine {
         &k[a..b]
     }
 
-    fn street_readings(&self, w: &[String]) -> Vec<StHyp> {
+    pub fn street_readings(&self, w: &[String]) -> Vec<StHyp> {
         let mut o: Vec<StHyp> = vec![];
         let n = w.len();
         if n == 0 {
@@ -974,6 +977,32 @@ impl Engine {
         {
             pen += 5.0;
         }
+        // "KFC near 619 Doncaster Rd": the address says where to look, and is not the answer.
+        let t = tokens(q, true);
+        if self.places.is_some()
+            && !head(&t, 0).0.numbered()
+            && let Some(c) = crate::context::cues(&t).into_iter().find(|c| c.strong)
+        {
+            if let Some(x) = self.landmarks(q, limit, 20.0) {
+                return x;
+            }
+            let mut x = self.search(&t[c.from..].join(" "), limit);
+            if !x.results.is_empty() {
+                // As it was typed.
+                let what = crate::context::what(&t[..c.end]);
+                let said = |x: &&str| tokens(x, false).iter().all(|y| what.contains(y));
+                let w: Vec<&str> = q.split_whitespace().filter(said).take(what.len()).collect();
+                let w = w.join(" ");
+                if x.status == Status::Ok {
+                    x.results.truncate(1);
+                }
+                for p in &mut x.results {
+                    p.confidence = Some(Confidence::Low);
+                    p.notes.push(format!("No match for {w} near this location. The reference location is returned"));
+                }
+                return x;
+            }
+        }
         // Text that starts with a house number is an address if any street fits it, unlike "7 eleven richmond".
         let numbered = || head(&tokens(q, true), 0).0.numbered();
         if pen <= 1.9 || self.places.is_none() || (pen <= 24.0 || a.results.first().is_some_and(|p| p.kind == "street")) && numbered() {
@@ -1004,8 +1033,14 @@ impl Engine {
         {
             return (Answer { status: Status::Ok, results: vec![Place { confidence: Some(Confidence::Exact), ..self.address(a) }] }, 0.0);
         }
-        if let Some(p) = self.corner(&t) {
-            return (Answer { status: Status::Ok, results: vec![p] }, 0.0);
+        let mut x = self.corners(&t, false);
+        if !x.is_empty() {
+            let status = if x.len() > 1 { Status::Ambiguous } else { Status::Ok };
+            if x.len() > 1 {
+                x.iter_mut().for_each(|p| p.confidence = Some(Confidence::Low));
+            }
+            x.truncate(limit);
+            return (Answer { status, results: x }, 0.0);
         }
         let mut c: Vec<Cand> = vec![];
         let mut hd = Head::default();
@@ -1253,7 +1288,7 @@ impl Engine {
     pub fn id_text(a: &Addr) -> String {
         format!("{}{:09}", PIDS[(a.flags & 15) as usize], a.pid)
     }
-    fn street_text(&self, s: &Street) -> String {
+    pub fn street_text(&self, s: &Street) -> String {
         let mut o = self.d.disp.get(s.disp).to_string();
         for x in [self.d.types.get(s.typ as u32), self.d.suffixes.get(s.suffix as u32)] {
             if !x.is_empty() {
@@ -1522,9 +1557,25 @@ impl Engine {
             .collect()
     }
 
-    fn corner(&self, t: &[String]) -> Option<Place> {
+    /// Where two streets meet. Without a suburb there can be several. `wide` allows for big crossings whose houses
+    /// stand well back. It can pair streets that never meet, so it is only for finding something else nearby.
+    pub fn corners(&self, t: &[String], wide: bool) -> Vec<Place> {
+        let trail = |w: &String| matches!(w.as_str(), "CNR" | "CORNER" | "INTERSECTION" | "JUNCTION" | "THE");
+        let t = &t[..t.iter().rposition(|w| !trail(w)).map_or(0, |k| k + 1)];
+        if let Some(p) = self.corner(t, wide) {
+            return vec![p];
+        }
+        let i = t.iter().position(|w| !corner_word(w)).unwrap_or(0);
+        let Some(k) = t[i..].iter().position(|w| w == "AND" || w == "/").map(|k| k + i) else { return vec![] };
+        let clean = |v: &[String]| v.iter().filter(|x| !matches!(x.as_str(), "," | "/" | "-")).cloned().collect::<Vec<String>>();
+        if t[i..].iter().any(|w| number(w).is_some_and(|n| n.0 < 200)) {
+            return vec![];
+        }
+        self.corners_anywhere(&clean(&t[i..k]), &clean(&t[k + 1..]), wide)
+    }
+    fn corner(&self, t: &[String], wide: bool) -> Option<Place> {
         let mut i = 0;
-        while t.get(i).is_some_and(|w| matches!(w.as_str(), "THE" | "CNR" | "CRN" | "CORNER" | "OF" | "INTERSECTION")) {
+        while t.get(i).is_some_and(corner_word) {
             i += 1;
         }
         let k = i + t[i..].iter().position(|w| w == "AND" || w == "/")?;
@@ -1589,19 +1640,8 @@ impl Engine {
                         if best.is_some_and(|z| z.0 < pen) || pen > 28.0 {
                             continue;
                         }
-                        let (mut m, mut at) = (i64::MAX, 0);
-                        let (h1, h2) = (d.houses(*x), d.houses(*y));
-                        let (s1, s2) = (h1.len() / 400 + 1, h2.len() / 400 + 1);
-                        for (n, u) in h1.iter().enumerate().step_by(s1) {
-                            for v in h2.iter().step_by(s2) {
-                                let z = (u.lat as i64 - v.lat as i64).pow(2) + (u.lon as i64 - v.lon as i64).pow(2);
-                                if z < m {
-                                    m = z;
-                                    at = d.streets[*x as usize].first + n as u32;
-                                }
-                            }
-                        }
-                        let reach = if d.locs[l.loc as usize].count > 1000 { 6_000i64 } else { 36_000 };
+                        let Some((m, at)) = self.gap(*x, *y) else { continue };
+                        let reach = if d.locs[l.loc as usize].count > 1000 { if wide { 11_000i64 } else { 6_000 } } else { 36_000 };
                         if m < reach.pow(2) && best.is_none_or(|z| (pen, m) < (z.0, z.1)) {
                             best = Some((pen, m, at, *y));
                         }
@@ -1610,9 +1650,31 @@ impl Engine {
             }
         }
         let (pen, _, a, y) = best?;
+        Some(self.corner_at(a, y, pen))
+    }
+    /// The closest two streets come: the distance squared, and the address on the first where that is.
+    pub fn gap(&self, x: u32, y: u32) -> Option<(i64, u32)> {
+        let d = &self.d;
+        let (mut m, mut at) = (i64::MAX, 0);
+        let (h1, h2) = (d.houses(x), d.houses(y));
+        let (s1, s2) = (h1.len() / 400 + 1, h2.len() / 400 + 1);
+        for (n, u) in h1.iter().enumerate().step_by(s1) {
+            for v in h2.iter().step_by(s2) {
+                let z = (u.lat as i64 - v.lat as i64).pow(2) + (u.lon as i64 - v.lon as i64).pow(2);
+                if z < m {
+                    m = z;
+                    at = d.streets[x as usize].first + n as u32;
+                }
+            }
+        }
+        (m < i64::MAX).then_some((m, at))
+    }
+    /// The corner by address `a` and street `y`.
+    pub fn corner_at(&self, a: u32, y: u32, pen: f32) -> Place {
+        let d = &self.d;
         let x = d.street_of(a);
         let u = &d.addrs[a as usize];
-        let v = d.houses(y).iter().min_by_key(|v| (u.lat as i64 - v.lat as i64).pow(2) + (u.lon as i64 - v.lon as i64).pow(2))?;
+        let v = d.houses(y).iter().min_by_key(|v| (u.lat as i64 - v.lat as i64).pow(2) + (u.lon as i64 - v.lon as i64).pow(2)).unwrap_or(u);
         let s = &d.streets[x as usize];
         let mut parts = self.region_parts(s.loc, s.pc);
         parts.street = format!("{} & {}", self.street_text(s), self.street_text(&d.streets[y as usize]));
@@ -1625,7 +1687,7 @@ impl Engine {
         p.address = self.line(&p.parts);
         p.confidence = Some(if pen < 9.0 { Confidence::High } else { Confidence::Medium });
         p.notes.push("Placed between the closest addresses on each street".into());
-        Some(p)
+        p
     }
 
     // ---- autocomplete ----

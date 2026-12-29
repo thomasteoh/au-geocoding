@@ -1,38 +1,59 @@
 # Landmarks and businesses
 
-[Search](/docs/search) and [autocomplete](/docs/suggest) also find stations, hospitals, universities, shopping centres, parks, schools, shops, cafes and other named places. There's nothing to turn on.
+[Search](/docs/search), [autocomplete](/docs/suggest) and [batch](/docs/batch) requests also match named places, including stations, hospitals, schools, shopping centres, parks, shops and restaurants. `places=false` restricts results to addresses.
 
 ```
 curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/search?q=coles+in+tunstall+square"
 ```
 
-| You can type | Example |
+## Supported input
+
+| Form | Example |
 |---|---|
-| A name | `Sydney Opera House`, `MCG` |
-| A business and a suburb | `Officeworks Richmond VIC` |
-| A business inside or near something | `Coles in Tunstall Square`, `Starbucks at Melbourne Central` |
-| A kind of place near something | `cafe near Flinders Street Station`, `pharmacy in Fitzroy` |
+| Name | `Sydney Opera House`, `MCG` |
+| Name or category, and suburb | `Officeworks Richmond VIC`, `pharmacy in Fitzroy` |
+| Within a landmark | `Coles in Tunstall Square` |
+| Near a landmark | `McDonalds near Melbourne Central Station` |
+| Near an address | `KFC near 619 Doncaster Rd Doncaster` |
+| Near an intersection | `Woolworths near the intersection of Blackburn Rd and Doncaster Rd` |
+| On a street | `petrol station on Doncaster Rd, Doncaster East` |
+| On a block | `cafe on Bourke St between Swanston and Elizabeth, Melbourne` |
+| Between two places | `Woolworths between Box Hill and Blackburn` |
+| Near a place that is itself described | `McDonalds near the Coles in Tunstall Square` |
 
-The result has the type `place` and these extra fields.
+## Location terms
 
-| Field | Meaning |
+| Relationship | Recognised terms |
 |---|---|
-| `name` | The place's name. |
-| `category` | What it is, such as `train station` or `supermarket`. |
-| `street_address` | The place's own street address, as G-NAF writes it. About half of places have one. |
-| `address_source` | Who gave that address, and how old the record is. |
-| `nearest_address` | The closest G-NAF address. Use it only when there's no `street_address`, because it may belong to a neighbour. |
-| `source` | Where the place itself came from. |
-| `osm_id` | Its OpenStreetMap id, left out for places from other sources. Don't store it as a permanent key, because it can change when someone redraws the map. |
+| Near | near, nearby, close to, closest to, nearest to, next to, next door to, beside, behind, opposite, across from, across the road from, around the corner from, in front of, adjacent to, not far from, within walking distance of |
+| Inside or at | in, at, inside, within |
+| Along a street | on, along |
+| Intersection | corner, cnr, intersection, junction |
+| Between | between |
 
-`location` is the middle of the place, so for a large campus it can be some way from an entrance.
+- All "near" terms are treated as proximity. The side of the road and the direction are not evaluated.
+- Results are ordered by a combination of name match, prominence and distance. `notes` gives the distance from the reference location.
+- The search radius is about 1 km from a landmark and 1.5 km from an address or intersection.
+- When the reference location exists but nothing nearby matches, the reference location is returned with `low` confidence and a note.
 
-An address wins when the text fits both. If several places fit, such as the many branches of a chain, the status is `ambiguous` and the best few come back. Add a suburb to narrow it down.
+## Response fields
 
-Add `places=false` to a search, autocomplete or batch request to get addresses only.
+Results have the type `place` and these additional fields.
 
-## Where they come from
+| Field | Description |
+|---|---|
+| `name` | Name of the place. |
+| `category` | Category, such as `train station` or `supermarket`. |
+| `street_address` | Street address of the place, in G-NAF form. Present for about half of all places. |
+| `address_source` | Source and date of `street_address`. |
+| `nearest_address` | Closest G-NAF address. May belong to a neighbouring property. |
+| `source` | Source of the place record. |
+| `osm_id` | OpenStreetMap id. Omitted for other sources. Not a permanent identifier. |
 
-Volunteers map most of these places in OpenStreetMap, which this server can refresh weekly. Street addresses and some extra places come from a one-off load of Overture Maps and government lists. `source` and `address_source` say which, with a date.
+`location` is the centre of the place. For a large site it can be some distance from an entrance.
 
-A shop that has just opened, closed or moved may be missing or out of date. If you show or store these results you must credit OpenStreetMap contributors and the other sources. The [data page](/docs/data) has the details.
+An address takes precedence when a query fits both an address and a landmark. When several places fit, such as branches of a chain, the status is `ambiguous`.
+
+## Sources
+
+Most places come from OpenStreetMap. Street addresses and additional places come from Overture Maps and government datasets, loaded once in December 2026. Recently opened, closed or relocated businesses may be missing or out of date. Attribution is required. See [Data and licence](/docs/data).

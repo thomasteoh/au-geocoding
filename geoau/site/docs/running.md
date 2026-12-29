@@ -1,13 +1,15 @@
-# Running a server
+# Server operation
 
-geoau is one program and one data file. There is no database server to install.
+geoau consists of one executable and its data files. No database server is required.
+
+## Installation
 
 ```
 geoau build --from gnaf.db --out data/geoau.bin --release "G-NAF November 2026"
 geoau serve --listen 127.0.0.1:8080
 ```
 
-`gnaf.db` is a SQLite copy of the G-NAF tables. Building takes about two minutes and 2.5 GB of memory. The result is about 1.1 GB, and the server works best with that much memory free.
+`gnaf.db` is a SQLite copy of the G-NAF tables. A build takes about two minutes and 2.5 GB of memory. The resulting file is about 1.1 GB, and an equivalent amount of free memory is recommended.
 
 | Setting | Environment variable | Default |
 |---|---|---|
@@ -18,11 +20,14 @@ geoau serve --listen 127.0.0.1:8080
 | `--listen` | `GEOAU_LISTEN` | `127.0.0.1:8080` |
 | `--require-key` | `GEOAU_REQUIRE_KEY` | off |
 
-Put a proxy with HTTPS in front. geoau believes `X-Forwarded-For` only from a proxy on the same machine.
+An HTTPS proxy is required for public access. `X-Forwarded-For` is trusted only from a proxy on the same machine.
 
 ## Keys
 
-With `--require-key`, API calls need a key and the home page's search box gets 1,000 lookups a day for each IP address (each /64 for IPv6). Without it, anyone can make 10 requests a second, in bursts of 40, with up to 100 rows in a batch.
+| Mode | Behaviour |
+|---|---|
+| `--require-key` | API calls require a key. The home page search allows 1,000 lookups per day per IP address (per /64 for IPv6). |
+| Default | Requests without a key are limited to 10 per second, in bursts of 40, with up to 100 rows per batch. |
 
 ```
 geoau key add "Billing system"
@@ -30,19 +35,19 @@ geoau key list
 geoau key revoke "Billing system"
 ```
 
-## Updating the data
+## Data updates
 
-`scripts/refresh-places.sh` downloads the current OpenStreetMap extract for Australia and rebuilds the landmarks. If `enrich.tsv` is in the data folder, its street addresses and extra places are laid over the map. It checks the result before using it and keeps the old file if anything looks wrong. It takes a few minutes and suits a weekly job.
+`scripts/refresh-places.sh` downloads the current OpenStreetMap extract for Australia and rebuilds the landmarks. If `enrich.tsv` is in the data folder, its street addresses and additional places are applied to the map. The result is validated before use, and the existing file is retained if validation fails. The script takes a few minutes and is suitable for a weekly schedule.
 
-For a new G-NAF release:
+To load a new G-NAF release:
 
 ```
 scripts/new-release.sh gnaf.db "path/to/G-NAF/Standard" "G-NAF February 2027"
 ```
 
-This builds the new data file, records what changed since the current one, and puts the new file in place. It keeps the old file until you delete it. The `Standard` folder holds the files that link old addresses to new ones. Restart the server afterwards.
+The script builds the new data file, records changes from the current file, and replaces it. The previous file is retained. The `Standard` folder contains the links between former and current addresses. A server restart is required.
 
-## Improving results
+## Accuracy testing
 
 ```
 geoau report
@@ -50,8 +55,13 @@ geoau check --golden data/golden.tsv
 geoau check --sample 10000
 ```
 
-`report` lists the hardest searches, most frequent first, and what users reported. `check` measures accuracy against a file of known answers, or against addresses sampled from the data and misspelt on purpose. Run it before and after any change to matching.
+`report` lists low-confidence searches by frequency, and submitted feedback. `check` measures accuracy against a file of known answers, or against sampled addresses with deliberate errors.
 
-## Watching it
+## Monitoring and backup
 
-`/healthz` says whether the server is up and which data it has. `/metrics` has request totals for Prometheus. Back up `geoau.db`, which holds the keys. The data file can always be rebuilt.
+| Path | Content |
+|---|---|
+| `/healthz` | Server status and data versions |
+| `/metrics` | Request totals in Prometheus format |
+
+`geoau.db` contains the keys and logs and requires backup. The address and landmark files can be rebuilt.

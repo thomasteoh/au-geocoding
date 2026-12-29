@@ -1,77 +1,82 @@
-# Reading a result
+# Response format
 
-Every endpoint describes a place the same way.
+All endpoints use the same structure for a place.
 
-| Field | Meaning |
+## Fields
+
+| Field | Description |
 |---|---|
-| `id` | The G-NAF id. It is missing for streets, suburbs, postcodes, intersections, and buildings matched without a unit. |
+| `id` | G-NAF id. Omitted for streets, suburbs, postcodes, intersections, and buildings matched without a unit. |
 | `type` | `address`, `street`, `suburb`, `postcode`, `intersection` or `place`. |
-| `address` | The official address on one line. |
-| `location` | `lat` and `lon` in GDA2020, in degrees. |
-| `accuracy` | What the coordinates point to. See below. |
-| `confidence` | How sure geoau is that this is the place you meant. |
-| `match` | How each part of your query compares with the answer. |
-| `notes` | Every correction and doubt in plain English, ready to show to a user. |
-| `parts` | The address in pieces, for filling in a form. |
-| `parcel` | The land parcel id, where G-NAF has one. |
-| `main_address_id` | Set when this is a second address for a property. It is the id of the main one. |
-| `former_id` | Set when you searched for an older version of this address. It is the old id. |
-| `replaced_by` | For a retired address looked up by id, the address it became. |
-| `retired` | `true` when no data supplier lists the address any more. Left out otherwise. |
-| `name`, `category`, `street_address`, `address_source`, `nearest_address`, `source`, `osm_id` | For [landmarks and businesses](/docs/landmarks). |
-| `bounds` | For suburbs, `[west, south, east, north]` around its addresses. |
-| `distance_m` | For reverse lookups, metres from your point. |
+| `address` | Official address on one line. |
+| `location` | `lat` and `lon` in decimal degrees, GDA2020. |
+| `accuracy` | What the coordinates represent. See [Accuracy](#accuracy). |
+| `confidence` | Certainty that the result is the intended place. See [Confidence](#confidence). |
+| `match` | Comparison of each query component with the result. See [Match](#match). |
+| `notes` | Corrections, assumptions and conflicts, as display text. |
+| `parts` | Address components. |
+| `parcel` | Land parcel id, where G-NAF has one. |
+| `main_address_id` | Id of the primary address, when the result is a secondary address for the same property. |
+| `former_id` | Id of the earlier version that matched, when the query used a superseded address. |
+| `replaced_by` | The current address, for a retired address retrieved by id. |
+| `retired` | `true` when no data supplier lists the address. Omitted otherwise. |
+| `name`, `category`, `street_address`, `address_source`, `nearest_address`, `source`, `osm_id` | Present for [landmarks](/docs/landmarks). |
+| `bounds` | `[west, south, east, north]` around the addresses of a suburb. |
+| `distance_m` | Distance in metres from the requested point. Reverse geocoding only. |
 
 ## Status
 
-| Status | Meaning |
+| Value | Description |
 |---|---|
-| `ok` | There is one best answer. Check its `confidence`. |
-| `ambiguous` | Several places fit equally well. Ask the user to choose from `results`. |
-| `not_found` | Nothing fits. `results` is empty. |
+| `ok` | One best result. |
+| `ambiguous` | Several results fit equally well. Candidates are listed in `results`. |
+| `not_found` | No result. `results` is empty. |
 
-All three come back as HTTP 200, because the request itself worked.
+All three are returned with HTTP 200.
 
-## Confidence
+<h2 id="confidence">Confidence</h2>
 
-| Level | Meaning |
+| Value | Description |
 |---|---|
-| `exact` | Everything you sent agrees, and nothing else fits. |
-| `high` | One small gap or correction, such as a missing street type or one spelling mistake. |
-| `medium` | Several corrections, or a part that disagrees, such as the wrong postcode. |
-| `low` | The house number or street wasn't found, or several places fit. |
+| `exact` | Every supplied component agrees and no other result fits. |
+| `high` | One minor omission or correction, such as a missing street type or a single misspelling. |
+| `medium` | Several corrections, or a conflicting component such as an incorrect postcode. |
+| `low` | The house number or street was not found, or several results fit. |
 
-A house number that doesn't exist returns the street with `low` confidence. geoau never swaps in a different house.
+A house number that does not exist returns the street with `low` confidence. A different house number is never substituted.
+
+<h2 id="match">Match</h2>
+
+| Value | Description |
+|---|---|
+| `exact` | The component agrees. |
+| `alias` | The component is an alternative name for the same place. |
+| `corrected` | The spelling or postcode was corrected. |
+| `in_range` | The number falls within a range, such as 12 in 10-14. |
+| `inferred` | The component was not supplied and was derived. |
+| `not_found` | The component was supplied but does not exist at that location. |
+| `conflict` | The result has a different value. |
+
+<h2 id="accuracy">Accuracy</h2>
+
+Accuracy describes the coordinates. Confidence describes the match. An `exact` match can have an approximate location, because G-NAF places about 3% of addresses only at street or suburb level.
+
+| Value | Position of the point |
+|---|---|
+| `building` | On the building, unit or its entrance |
+| `property` | Within the property |
+| `frontage` | Where the property meets the road |
+| `estimated` | Derived from neighbouring addresses |
+| `street` | On the street |
+| `suburb` | Within the suburb |
+| `place` | Centre of a landmark or business |
+| `postcode` | Centre of the addresses in the postcode |
 
 ## Retired addresses
 
-G-NAF keeps an address after its suppliers stop listing it, often because the building was knocked down, or the block was split or renumbered. About 1 million of its records are like this. geoau finds them, because old records still use them, but adds `"retired": true` and a note, and never rates them above `medium`. If it was renamed or renumbered, you get the current address instead, with a note saying so. If a current address has the same number, you get that one. Autocomplete and reverse lookup leave retired addresses out.
+G-NAF retains addresses that its suppliers no longer list, typically after demolition, subdivision or renumbering. About 1 million records are in this state.
 
-## Match
-
-Each part you sent, and any part geoau filled in, has one of these values.
-
-| Value | Meaning |
-|---|---|
-| `exact` | It agrees. |
-| `alias` | It is another known name for the same place. |
-| `corrected` | The spelling was fixed, or the postcode was updated. |
-| `in_range` | The number is inside a range, such as 12 in 10-14. |
-| `inferred` | You didn't send it and geoau filled it in. |
-| `not_found` | You sent it and no such thing exists there. |
-| `conflict` | The answer has a different value. |
-
-## Accuracy
-
-Accuracy is about the coordinates and confidence is about the match. An `exact` match can still have a rough location, because G-NAF places about 3% of addresses only at their street or suburb.
-
-| Value | The point is |
-|---|---|
-| `building` | On the building, unit or its entrance. |
-| `property` | Inside the property. |
-| `frontage` | Where the property meets the road. |
-| `estimated` | Worked out from neighbouring addresses. |
-| `street` | Somewhere on the street. |
-| `suburb` | Somewhere in the suburb. |
-| `place` | In the middle of a landmark or business. |
-| `postcode` | Around the middle of the postcode's addresses. |
+- A retired address is returned with `"retired": true`, a note, and a confidence of at most `medium`.
+- An address that was renamed or renumbered resolves to its current version, with a note.
+- A current address takes precedence over a retired one with the same number.
+- Autocomplete and reverse geocoding exclude retired addresses.

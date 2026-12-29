@@ -104,7 +104,24 @@ OpenStreetMap places are in their own file, `places.bin` (74 MB, 525,046 places)
 
 Each name is split into words, and each word lists the names that use it. The words for a place's kind ("station", "supermarket") are indexed with its name. A query is read as a whole name, and as every split into something and where it is. The "where" is itself looked up as a landmark or an address. Penalties are on the address scale, so the better reading wins. Rank comes from the kind of place, its size and whether it has a Wikidata or Wikipedia entry.
 
-`scripts/landmarks.py` runs 84 searches with known answers, and all pass. The list was used for tuning, so expect less on new ones. A typical landmark search took 0.9 ms and 95% took under 6.4 ms. Address accuracy did not change: 99.80% of 120,000 sampled searches.
+`scripts/landmarks.py` runs 98 searches with known answers, and all pass. The list was used for tuning, so expect less on new ones. A typical landmark search took 0.9 ms and 95% took under 6.4 ms. Address accuracy did not change: 99.80% of 120,000 sampled searches.
+
+### Described by what is near
+
+`src/context.rs` splits a query at the first clear cue ("near", "opposite", "across the road from", "corner of", "between") into the thing and where it is. Where it is can be a landmark, an address, a road, an intersection, a block, or another query of the same kind, one level deep. A road is measured by its houses and not its middle. Two streets named without a suburb are matched everywhere in the country they come within about 65 m of each other, or 120 m when the corner is only a clue to something else. If the thing isn't found, the reference place comes back with `low` confidence and a note.
+
+To test it, 7,286 searches were generated from real places and what is near them. The right place came first:
+
+| Search | Before | Now |
+|---|---|---|
+| near a landmark | 65.5% | 95.9% |
+| near a landmark, suburb given | 28.6% | 98.5% |
+| on a road, suburb given | 89.4% | 97.5% |
+| on a road | 56.5% | 95.0% |
+| near a corner, suburb given | 58.6% | 92.0% |
+| near a corner | 0.0% | 91.1% |
+
+Some of the misses at corners are streets that don't meet, because the test pairs streets by distance. A typical search of this kind took 0.8 ms and 95% took under 4.9 ms.
 
 ### Street addresses and extra places
 
