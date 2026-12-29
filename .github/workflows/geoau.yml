@@ -1,6 +1,6 @@
 name: geoau
 
-# Tests every change. A change on main publishes ghcr.io/<repo>/geoau:edge, and a tag such as geoau/v1.2.0 publishes
+# Tests every change. A change on main publishes ghcr.io/<repo>/geoau:edge, and a tag such as v1.2.0 publishes
 # :v1.2.0 and :latest. The image holds the program only; no data is downloaded, built or published here.
 # Each processor type is built on its own kind of runner, so nothing is emulated. Actions are pinned by commit.
 
@@ -9,7 +9,7 @@ on:
     paths: ["geoau/**", ".github/workflows/geoau.yml"]
   push:
     branches: [main]
-    tags: ["geoau/v*"]
+    tags: ["v*"]
     paths: ["geoau/**", ".github/workflows/geoau.yml"]
 
 permissions:
@@ -91,5 +91,5 @@ jobs:
       - name: Name both builds as one image
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}/geoau"
-          if [ "$GITHUB_REF_TYPE" = tag ]; then tags=(-t "$image:${GITHUB_REF_NAME#geoau/}" -t "$image:latest"); else tags=(-t "$image:edge"); fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tags=(-t "$image:$GITHUB_REF_NAME" -t "$image:latest"); else tags=(-t "$image:edge"); fi
           docker buildx imagetools create "${tags[@]}" "$image:sha-$GITHUB_SHA-amd64" "$image:sha-$GITHUB_SHA-arm64"
