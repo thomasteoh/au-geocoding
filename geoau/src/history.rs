@@ -122,6 +122,14 @@ fn current(e: &Engine) -> [usize; PIDS.len()] {
     n
 }
 
+/// The latest release recorded in a history file.
+pub fn last(file: &Path) -> Result<Option<String>> {
+    if !file.exists() {
+        return Ok(None);
+    }
+    Ok(Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?.query_row("SELECT max(id) FROM release", [], |r| r.get(0))?)
+}
+
 /// `force` accepts a state that is gone or much smaller. A release loaded only in part looks just the same.
 pub fn compare(old: &Engine, new: &Engine, file: &Path, force: bool) -> Result<()> {
     let (was, now) = (release(old)?, release(new)?);

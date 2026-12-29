@@ -1,6 +1,6 @@
 //! The HTTP service.
-use crate::{history::*, search::*, site, store::*, text};
-use anyhow::Result;
+use crate::{history::*, hydrate::Files, search::*, site, store::*, text};
+use anyhow::{Context, Result};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -14,8 +14,9 @@ use rayon::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     net::{IpAddr, SocketAddr},
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering::Relaxed},
@@ -32,7 +33,38 @@ pub struct App {
     batches: tokio::sync::Semaphore,
     n: AtomicU64,
     us: AtomicU64,
-    open: bool,
+    set: Settings,
+    /// What is wrong with the upkeep, by task. Shown by /healthz and /metrics.
+    faults: Mutex<BTreeMap<&'static str, &'static str>>,
+}
+pub struct Settings {
+    pub listen: SocketAddr,
+    pub open: bool,
+    pub proxies: Vec<Range>,
+    pub refresh_days: u64,
+    pub backup_dir: Option<PathBuf>,
+}
+/// An address, or a range of them such as 10.89.0.0/16.
+#[derive(Clone, Debug)]
+pub struct Range(IpAddr, u32);
+impl std::str::FromStr for Range {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        let (a, n) = s.trim().split_once('/').map_or((s.trim(), None), |x| (x.0, Some(x.1)));
+        let a: IpAddr = a.parse().map_err(|_| format!("{s} is not an IP address or range"))?;
+        let most = if a.is_ipv4() { 32 } else { 128 };
+        let n = n.map_or(Ok(most), str::parse).ok().filter(|n| *n <= most).ok_or(format!("{s} has a bad prefix length"))?;
+        Ok(Self(a, n))
+    }
+}
+impl Range {
+    fn has(&self, ip: IpAddr) -> bool {
+        match (self.0, ip) {
+            (IpAddr::V4(a), IpAddr::V4(b)) => (u32::from(a) ^ u32::from(b)).checked_shr(32 - self.1).unwrap_or(0) == 0,
+            (IpAddr::V6(a), IpAddr::V6(b)) => (u128::from(a) ^ u128::from(b)).checked_shr(128 - self.1).unwrap_or(0) == 0,
+            _ => false,
+        }
+    }
 }
 /// What one address has used without a key: burst left, when that was worked out, and the website's searches since `day`.
 struct Use {
@@ -183,7 +215,7 @@ fn ms(t: Instant) -> f64 {
 }
 
 impl App {
-    pub fn new(e: Engine, s: Store, h: History, site: site::Site, open: bool) -> Self {
+    pub fn new(e: Engine, s: Store, h: History, site: site::Site, set: Settings) -> Self {
         Self {
             e,
             s,
@@ -193,8 +225,14 @@ impl App {
             batches: tokio::sync::Semaphore::new(2),
             n: AtomicU64::new(0),
             us: AtomicU64::new(0),
-            open,
+            set,
+            faults: Default::default(),
         }
+    }
+    /// Whether this is a proxy in front of the server, or a program beside it.
+    fn near(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        ip.is_loopback() || self.set.proxies.iter().any(|r| r.has(ip))
     }
     fn note(&self, endpoint: &'static str, q: &str, a: &Answer, log: bool) {
         let (o, hard) = match (a.status, a.results.first().and_then(|p| p.confidence)) {
@@ -528,15 +566,15 @@ async fn gate(State(a): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut r: Re
     };
     if !keyed {
         // Browsers set this header and other websites can't. A script can fake it, so the daily count is the real limit.
-        let site = !a.open
+        let site = !a.set.open
             && r.method() == Method::GET
             && ["/search", "/suggest", "/reverse"].contains(&r.uri().path())
             && get("sec-fetch-site").as_deref() == Some("same-origin");
-        if !a.open && !site {
+        if !a.set.open && !site {
             return Oops(StatusCode::UNAUTHORIZED, "key_required", "Send an API key. See /docs/keys.".into()).into_response();
         }
-        // Only a proxy on this machine may say who the caller is.
-        let ip = if peer.ip().is_loopback() {
+        // Only a proxy known to us may say who the caller is.
+        let ip = if a.near(peer.ip()) {
             get("x-forwarded-for").and_then(|v| v.rsplit(',').next().and_then(|x| x.trim().parse().ok())).unwrap_or(peer.ip())
         } else {
             peer.ip()
@@ -607,16 +645,16 @@ pub fn router(a: Arc<App>) -> Router {
         .nest("/v1", api)
         .route(
             "/healthz",
-            get(|State(a): S| async move { Json(json!({ "status": "ok", "data": a.e.d.meta.get(0), "addresses": a.e.current, "landmarks": a.e.places.as_ref().map(|p| p.spots.len()), "map": a.e.places.as_ref().map(|p| p.meta.get(0)) })) }),
+            get(|State(a): S| async move { Json(json!({ "status": "ok", "data": a.e.d.meta.get(0), "addresses": a.e.current, "landmarks": a.e.places.as_ref().map(|p| p.spots.len()), "map": a.e.places.as_ref().map(|p| p.meta.get(0)), "faults": a.faults.lock().unwrap().values().collect::<Vec<_>>() })) }),
         )
         .route(
             "/metrics",
             get(|State(a): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap| async move {
-                // For programs on this machine. A proxy adds the header, so visitors never see it.
-                if !peer.ip().is_loopback() || h.contains_key("x-forwarded-for") {
+                // For programs beside the server. A proxy adds the header, so visitors never see it.
+                if !a.near(peer.ip()) || h.contains_key("x-forwarded-for") {
                     return StatusCode::NOT_FOUND.into_response();
                 }
-                format!("geoau_requests_total {}\ngeoau_request_seconds_sum {}\n", a.n.load(Relaxed), a.us.load(Relaxed) as f64 / 1e6).into_response()
+                format!("geoau_requests_total {}\ngeoau_request_seconds_sum {}\ngeoau_faults {}\n", a.n.load(Relaxed), a.us.load(Relaxed) as f64 / 1e6, a.faults.lock().unwrap().len()).into_response()
             }),
         )
         .route("/", get(|State(a): S| async move { a.site.page("") }))
@@ -637,8 +675,155 @@ pub fn router(a: Arc<App>) -> Router {
         .layer(tower_http::compression::CompressionLayer::new())
         .with_state(a)
 }
-pub async fn serve(a: App, addr: SocketAddr) -> Result<()> {
-    let a = Arc::new(a);
+/// Tells one version of the data files from another.
+type Stamp = [Option<(u64, u64, i64, i64)>; 2];
+fn stamp(f: &Files) -> Stamp {
+    use std::os::unix::fs::MetadataExt;
+    [&f.data, &f.places].map(|p| std::fs::metadata(p).ok().map(|m| (m.ino(), m.size(), m.mtime(), m.mtime_nsec())))
+}
+const SOCKET: &str = "GEOAU_SOCKET";
+/// The socket handed over by `again`, or a new one.
+fn listen(at: SocketAddr) -> Result<std::net::TcpListener> {
+    use std::os::fd::FromRawFd;
+    let l =
+        match std::env::var(SOCKET).ok().and_then(|x| x.split_once(' ').and_then(|(p, n)| Some((p.parse::<u32>().ok()?, n.parse().ok()?))))
+        {
+            // Safe: the process number shows that this same process left the socket open for itself.
+            Some((p, n)) if p == std::process::id() => unsafe {
+                libc::fcntl(n, libc::F_SETFD, libc::FD_CLOEXEC);
+                std::net::TcpListener::from_raw_fd(n)
+            },
+            _ => std::net::TcpListener::bind(at).with_context(|| format!("listening on {at}"))?,
+        };
+    l.set_nonblocking(true)?;
+    Ok(l)
+}
+/// Starts this program again in the same process, so that whatever runs it sees no change. The socket stays open:
+/// calls made meanwhile wait for a moment and are not refused.
+fn again(l: std::net::TcpListener) -> anyhow::Error {
+    use std::os::{fd::IntoRawFd, unix::process::CommandExt};
+    let n = l.into_raw_fd();
+    unsafe { libc::fcntl(n, libc::F_SETFD, 0) };
+    let exe = std::env::current_exe().unwrap_or_default();
+    // Linux adds this when the program itself has been replaced.
+    let exe = exe.to_string_lossy().trim_end_matches(" (deleted)").to_string();
+    tracing::info!("starting again with the new data");
+    anyhow::Error::from(
+        std::process::Command::new(exe).args(std::env::args_os().skip(1)).env(SOCKET, format!("{} {n}", std::process::id())).exec(),
+    )
+    .context("starting again")
+}
+async fn stopped() {
+    let mut t = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+    tokio::select! { _ = t.recv() => {} _ = tokio::signal::ctrl_c() => {} }
+}
+/// Returns once the files differ from `was`, are no longer being swapped, and can be read.
+async fn changed(f: Files, was: Stamp) {
+    let (mut last, mut bad) = (was, None);
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let now = stamp(&f);
+        if now != was && now == last && bad != Some(now) {
+            let g = f.clone();
+            // Warming brings the new file into memory while the old one still answers.
+            let r = tokio::task::spawn_blocking(move || {
+                crate::full(&g.data, &g.places).map(|e| {
+                    e.d.warm();
+                })
+            });
+            match r.await.unwrap_or_else(|e| Err(e.into())) {
+                Ok(()) => return,
+                Err(e) => {
+                    tracing::error!("the new data can't be used, so the server carries on as it was: {e:#}");
+                    bad = Some(now);
+                }
+            }
+        }
+        last = now;
+    }
+}
+/// Daily backups and map refreshes. Each looks at the files' ages, so a restart changes nothing.
+fn upkeep(a: Arc<App>, f: Files) {
+    const DAY: Duration = Duration::from_secs(86_400);
+    let mut tried: Option<Instant> = None;
+    loop {
+        if let Some(d) = &a.set.backup_dir
+            && crate::backup::age(d).is_none_or(|t| t > DAY)
+        {
+            let r = if d.is_dir() {
+                crate::backup::run(&f, &d.to_string_lossy(), false, 14)
+            } else {
+                Err(anyhow::anyhow!("{} is not a folder", d.display()))
+            };
+            a.fault("backup", "The last backup failed.", r);
+        }
+        let due = a.set.refresh_days > 0 && crate::hydrate::age(&f).is_none_or(|t| t > DAY * a.set.refresh_days as u32);
+        if due && tried.is_none_or(|t| t.elapsed() > DAY) {
+            tried = Some(Instant::now());
+            a.fault("map", "The last landmark refresh failed.", refresh(&f));
+        }
+        std::thread::sleep(Duration::from_secs(900));
+    }
+}
+/// In a process of its own, at low priority, so that its memory is returned and searches come first.
+fn refresh(f: &Files) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let mut c = std::process::Command::new("/proc/self/exe");
+    c.args(["hydrate", "--dir"]).arg(&f.dir).arg("--data").arg(&f.data).arg("--places").arg(&f.places).arg("--history").arg(&f.history);
+    // Safe: setpriority is a plain system call, which is all that is allowed between fork and exec.
+    unsafe {
+        c.pre_exec(|| {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 15);
+            Ok(())
+        });
+    }
+    let r = c.status()?;
+    anyhow::ensure!(r.success(), "hydrate stopped with {r}");
+    Ok(())
+}
+impl App {
+    fn fault(&self, task: &'static str, say: &'static str, r: Result<()>) {
+        let mut m = self.faults.lock().unwrap();
+        match r {
+            Ok(()) => _ = m.remove(task),
+            Err(e) => {
+                tracing::error!("{say} {e:#}");
+                m.insert(task, say);
+            }
+        }
+    }
+}
+pub async fn run(f: Files, set: Settings) -> Result<()> {
+    std::fs::create_dir_all(&f.dir)?;
+    let was = stamp(&f);
+    let keep = listen(set.listen)?;
+    let l = tokio::net::TcpListener::from_std(keep.try_clone()?)?;
+    let t = Instant::now();
+    let e = match crate::full(&f.data, &f.places) {
+        Ok(e) => e,
+        Err(e) => {
+            // Answer all the same, so that whoever set this up can see what is missing.
+            tracing::warn!("waiting for data: {e:#}. Load it with: geoau hydrate --gnaf <G-NAF zip>");
+            let no = || async { Oops(StatusCode::SERVICE_UNAVAILABLE, "no_data", "The server has no address data yet.".into()) };
+            let stop = async move {
+                tokio::select! { _ = stopped() => false, _ = changed(f, was) => true }
+            };
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let end = async { _ = tx.send(stop.await) };
+            axum::serve(l, Router::new().fallback(no)).with_graceful_shutdown(end).await?;
+            return if rx.await? { Err(again(keep)) } else { Ok(()) };
+        }
+    };
+    e.d.warm();
+    tracing::info!("{} with {} addresses ready in {:.2}s", e.d.meta.get(0), e.current, t.elapsed().as_secs_f32());
+    if let Some(p) = &e.places {
+        p.warm();
+        tracing::info!("{} landmarks, map of {}", p.spots.len(), p.meta.get(0));
+    }
+    // Kept until this process ends or starts again.
+    let _lock = crate::backup::lock(&f)?;
+    let site = site::Site::new(e.current, e.places.as_ref().map_or(0, |p| p.spots.len()), e.d.meta.get(0));
+    let a = Arc::new(App::new(e, Store::start(&f.db)?, History::new(f.history.clone()), site, set));
     let b = a.clone();
     tokio::spawn(async move {
         loop {
@@ -648,15 +833,26 @@ pub async fn serve(a: App, addr: SocketAddr) -> Result<()> {
             }
         }
     });
-    let l = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!("listening on http://{addr}");
-    let stop = async {
-        let mut t = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
-        tokio::select! { _ = t.recv() => {} _ = tokio::signal::ctrl_c() => {} }
+    if a.set.refresh_days > 0 || a.set.backup_dir.is_some() {
+        let (a, f) = (a.clone(), f.clone());
+        std::thread::Builder::new().name("upkeep".into()).spawn(move || upkeep(a, f))?;
+    }
+    tracing::info!("listening on http://{}", a.set.listen);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (late, limit) = tokio::sync::oneshot::channel::<()>();
+    let stop = async move {
+        _ = tx.send(tokio::select! { _ = stopped() => false, _ = changed(f, was) => true });
+        _ = late.send(());
     };
-    axum::serve(l, router(a).into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(stop).await?;
+    let serve = axum::serve(l, router(a).into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(stop);
+    // Calls in progress get 20 seconds to finish. One stuck caller must not keep the rest waiting.
+    tokio::select! {
+        r = async { serve.await } => r?,
+        _ = async { _ = limit.await; tokio::time::sleep(Duration::from_secs(20)).await } => {}
+    }
+    // The last counts and searches are written within two seconds.
     tokio::time::sleep(Duration::from_millis(2100)).await;
-    Ok(())
+    if rx.await? { Err(again(keep)) } else { Ok(()) }
 }
 
 #[cfg(test)]
@@ -671,6 +867,15 @@ mod tests {
         is("36 Collins St Melbourne VIC 3000", "Melbourne", "vic", "3000", "36 Collins St Melbourne VIC 3000");
         is("36 Collins St, Melbourne", "MELBOURNE", "Victoria", "3000", "36 Collins St, Melbourne, Victoria, 3000");
         is("36 Collins St", "", "", "", "36 Collins St");
+    }
+    #[test]
+    fn proxy_ranges() {
+        let has = |r: &str, ip: &str| r.parse::<Range>().unwrap().has(ip.parse().unwrap());
+        assert!(has("10.89.0.0/16", "10.89.3.4") && !has("10.89.0.0/16", "10.90.0.1"));
+        assert!(has("10.0.0.5", "10.0.0.5") && !has("10.0.0.5", "10.0.0.4"));
+        assert!(has("0.0.0.0/0", "9.9.9.9") && !has("0.0.0.0/0", "::1"));
+        assert!(has("fd00::/8", "fd12::1") && !has("fd00::/8", "fe80::1"));
+        assert!("10.0.0.0/33".parse::<Range>().is_err() && "proxy".parse::<Range>().is_err());
     }
     #[test]
     fn old_excel_text() {

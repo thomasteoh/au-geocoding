@@ -1,25 +1,15 @@
-//! Turns a SQLite copy of G-NAF into the data file.
-use crate::{file::*, text::*};
+//! Turns a G-NAF release into the data file.
+use crate::{file::*, gnaf::Release, text::*};
 use anyhow::{Context, Result};
-use rusqlite::{Connection, OpenFlags, Row, types::ValueRef};
 use rustc_hash::FxHashMap;
 use std::path::Path;
 
-fn s(r: &Row, i: usize) -> String {
-    match r.get_ref(i) {
-        Ok(ValueRef::Text(t)) => String::from_utf8_lossy(t).trim().to_string(),
-        Ok(ValueRef::Integer(n)) => n.to_string(),
-        Ok(ValueRef::Real(f)) => (f as i64).to_string(),
-        _ => String::new(),
-    }
+fn s(r: &[&str], i: usize) -> String {
+    r[i].to_string()
 }
-fn n(r: &Row, i: usize) -> u32 {
-    match r.get_ref(i) {
-        Ok(ValueRef::Integer(v)) => v.max(0) as u32,
-        Ok(ValueRef::Real(f)) => f.max(0.0) as u32,
-        Ok(ValueRef::Text(t)) => std::str::from_utf8(t).ok().and_then(|t| t.trim().parse::<f64>().ok()).unwrap_or(0.0) as u32,
-        _ => 0,
-    }
+/// A whole number; blank is 0.
+fn n(r: &[&str], i: usize) -> u32 {
+    r[i].parse::<f64>().unwrap_or(0.0).max(0.0) as u32
 }
 /// (prefix, digits) of an id like GAVIC411711441, or None if it has another shape.
 pub fn pid(p: &str) -> Option<(u8, u32)> {
@@ -68,7 +58,7 @@ fn median(v: &mut [i32]) -> i32 {
 
 /// Raised whenever the same G-NAF record would be written out differently, so that releases built by
 /// different versions are never compared.
-const RULES: &str = "2";
+pub const RULES: &str = "2";
 /// "G-NAF November 2026" is release 2026-11.
 pub fn release_id(name: &str) -> Option<String> {
     const M: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -78,56 +68,45 @@ pub fn release_id(name: &str) -> Option<String> {
         (w[1].len() == 4 && w[1].bytes().all(|b| b.is_ascii_digit())).then(|| format!("{}-{:02}", w[1], m + 1))
     })
 }
-/// Points for streets or suburbs, by id, from every state's file with this ending.
-fn points(dir: &Path, end: &str, id: usize) -> Result<FxHashMap<String, (i32, i32)>> {
+/// Points for streets or suburbs, by id.
+fn points(g: &Release, table: &str, id: &str) -> Result<FxHashMap<String, (i32, i32)>> {
     let mut o = FxHashMap::default();
-    for f in std::fs::read_dir(dir)? {
-        let f = f?.path();
-        // LOCALITY_POINT is also how STREET_LOCALITY_POINT ends.
-        let Some(n) = f.file_name().map(|n| n.to_string_lossy().to_string()) else { continue };
-        if n.split_once('_').is_none_or(|x| x.1 != end) {
-            continue;
+    g.each(table, &[id, "date_retired", "latitude", "longitude"], |r| {
+        if r[1].is_empty() {
+            let at = |s: &str| s.parse::<f64>().map(|x| (x * 1e7).round() as i32).with_context(|| format!("bad point for {}", r[0]));
+            o.insert(s(r, 0), (at(r[2])?, at(r[3])?));
         }
-        for l in std::fs::read_to_string(&f)?.lines().skip(1) {
-            let c: Vec<&str> = l.trim_end().split('|').collect();
-            let k = c.len();
-            if k > id && c[2].is_empty() {
-                let at = |s: &str| s.parse::<f64>().map(|x| (x * 1e7).round() as i32).with_context(|| format!("bad point in {n}: {l}"));
-                o.insert(c[id].to_string(), (at(c[k - 1])?, at(c[k - 2])?));
-            }
-        }
-    }
+        Ok(())
+    })?;
     Ok(o)
 }
-/// Reads the ADDRESS_FEATURE files, which tie together the ids an address has had.
-fn links(dir: &Path, find: &dyn Fn(&str) -> Option<u32>) -> Result<Vec<Link>> {
+/// Reads ADDRESS_FEATURE, which ties together the ids an address has had.
+fn links(g: &Release, find: &dyn Fn(&str) -> Option<u32>) -> Result<Vec<Link>> {
     let mut o = vec![];
     let mut groups: FxHashMap<String, u32> = FxHashMap::default();
-    let (mut files, mut lost) = (0, 0);
-    for f in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-        let f = f?.path();
-        if !f.file_name().is_some_and(|n| n.to_string_lossy().ends_with("_ADDRESS_FEATURE_psv.psv")) {
-            continue;
+    let mut lost = 0;
+    let cols = [
+        "address_feature_pid",
+        "address_detail_pid",
+        "date_address_detail_created",
+        "date_address_detail_retired",
+        "address_change_type_code",
+    ];
+    g.each("ADDRESS_FEATURE", &cols, |r| {
+        let n = groups.len() as u32;
+        let group = *groups.entry(s(r, 0)).or_insert(n);
+        let Some(addr) = find(r[1]) else {
+            lost += 1;
+            return Ok(());
+        };
+        let day = |s: &str| s.replace('-', "").parse().unwrap_or(0);
+        let mut what = 0;
+        for x in r[4].split('-').filter(|x| !x.is_empty()) {
+            what |= 1 << CHANGED.iter().position(|y| y.0 == x).with_context(|| format!("unknown change type {x}"))?;
         }
-        files += 1;
-        for l in std::fs::read_to_string(&f)?.lines().skip(1) {
-            let c: Vec<&str> = l.trim_end().split('|').collect();
-            anyhow::ensure!(c.len() == 6, "unexpected line in {}: {l}", f.display());
-            let n = groups.len() as u32;
-            let group = *groups.entry(c[1].into()).or_insert(n);
-            let Some(addr) = find(c[2]) else {
-                lost += 1;
-                continue;
-            };
-            let day = |s: &str| s.replace('-', "").parse().unwrap_or(0);
-            let mut what = 0;
-            for x in c[5].split('-').filter(|x| !x.is_empty()) {
-                what |= 1 << CHANGED.iter().position(|y| y.0 == x).with_context(|| format!("unknown change type {x}"))?;
-            }
-            o.push(Link { group, from: day(c[3]), to: day(c[4]), addr, what });
-        }
-    }
-    anyhow::ensure!(files > 0, "no ADDRESS_FEATURE files in {}", dir.display());
+        o.push(Link { group, from: day(r[2]), to: day(r[3]), addr, what });
+        Ok(())
+    })?;
     // The latest version goes last, even if two start on the same day.
     o.sort_unstable_by_key(|l| (l.group, if l.to == 0 { u32::MAX } else { l.to }, l.from));
     if lost > 0 {
@@ -136,33 +115,14 @@ fn links(dir: &Path, find: &dyn Fn(&str) -> Option<u32>) -> Result<Vec<Link>> {
     Ok(o)
 }
 
-pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Result<()> {
+pub fn build(g: &Release, out: &Path, release: &str) -> Result<()> {
     anyhow::ensure!(release_id(release).is_some(), "the release needs a month and year, such as \"G-NAF November 2026\"");
     let t0 = std::time::Instant::now();
     let log = |m: String| eprintln!("[{:>5.1}s] {m}", t0.elapsed().as_secs_f32());
-    let open = || Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI);
-    let c = open().context("opening the G-NAF database")?;
-
     let (mut types, mut suffixes, mut ftypes, mut ltypes) =
         (Pool::with_empty(), Pool::with_empty(), Pool::with_empty(), Pool::with_empty());
     let mut abbr: Vec<(String, u32)> = vec![];
-    let each = |c: &Connection, q: &str, f: &mut dyn FnMut(&Row) -> Result<()>| -> Result<()> {
-        let mut p = c.prepare(q)?;
-        let mut r = p.query([])?;
-        while let Some(x) = r.next()? {
-            f(x)?;
-        }
-        Ok(())
-    };
-    // A cut-down database may lack the tables of other names.
-    let each_if = |t: &str, q: &str, f: &mut dyn FnMut(&Row) -> Result<()>| -> Result<()> {
-        if c.query_row("SELECT count(*) FROM sqlite_master WHERE name=?", [t], |r| r.get::<_, i64>(0))? == 0 {
-            eprintln!("no {t} table; carrying on without it");
-            return Ok(());
-        }
-        each(&c, q, f)
-    };
-    each(&c, "SELECT code,name FROM STREET_TYPE_AUT", &mut |r| {
+    g.each("STREET_TYPE_AUT", &["code", "name"], |r| {
         let full = norm(&s(r, 0));
         let i = types.id(&full);
         abbr.push((full, i));
@@ -179,24 +139,24 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
     abbr.sort();
     abbr.dedup_by(|a, b| a.0 == b.0);
     let mut sfx: FxHashMap<String, u8> = FxHashMap::default();
-    each(&c, "SELECT code,name FROM STREET_SUFFIX_AUT", &mut |r| {
+    g.each("STREET_SUFFIX_AUT", &["code", "name"], |r| {
         let i = suffixes.id(&s(r, 1)) as u8;
         sfx.insert(s(r, 0), i);
         Ok(())
     })?;
     let (mut fm, mut lm): (FxHashMap<String, u8>, FxHashMap<String, u8>) = Default::default();
-    each(&c, "SELECT code,name FROM FLAT_TYPE_AUT", &mut |r| {
+    g.each("FLAT_TYPE_AUT", &["code", "name"], |r| {
         let i = ftypes.id(&s(r, 1)) as u8;
         fm.insert(s(r, 0), i);
         Ok(())
     })?;
-    each(&c, "SELECT code,name FROM LEVEL_TYPE_AUT", &mut |r| {
+    g.each("LEVEL_TYPE_AUT", &["code", "name"], |r| {
         let i = ltypes.id(&s(r, 1)) as u8;
         lm.insert(s(r, 0), i);
         Ok(())
     })?;
     let mut st: FxHashMap<String, u8> = FxHashMap::default();
-    each(&c, "SELECT state_pid,state_abbreviation FROM STATE", &mut |r| {
+    g.each("STATE", &["state_pid", "state_abbreviation"], |r| {
         st.insert(s(r, 0), state(&s(r, 1)).context("unknown state")?);
         Ok(())
     })?;
@@ -216,12 +176,10 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
         at: Option<(i32, i32)>,
     }
     // Streets and suburbs with no addresses still have a place on the map.
-    let (spt, lpt) = match history {
-        Some(h) => (points(h, "STREET_LOCALITY_POINT_psv.psv", 3)?, points(h, "LOCALITY_POINT_psv.psv", 3)?),
-        None => Default::default(),
-    };
+    let spt = points(g, "STREET_LOCALITY_POINT", "street_locality_pid")?;
+    let lpt = points(g, "LOCALITY_POINT", "locality_pid")?;
     let (mut li, mut rl): (FxHashMap<String, u32>, Vec<RawLoc>) = Default::default();
-    each(&c, "SELECT locality_pid,locality_name,state_pid,primary_postcode,locality_class_code FROM LOCALITY", &mut |r| {
+    g.each("LOCALITY", &["locality_pid", "locality_name", "state_pid", "primary_postcode", "locality_class_code"], |r| {
         li.insert(s(r, 0), rl.len() as u32);
         rl.push(RawLoc {
             name: s(r, 1),
@@ -232,10 +190,10 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
         Ok(())
     })?;
     let (mut si, mut rs): (FxHashMap<String, u32>, Vec<RawSt>) = Default::default();
-    each(
-        &c,
-        "SELECT street_locality_pid,street_name,street_type_code,street_suffix_code,locality_pid,street_class_code FROM STREET_LOCALITY",
-        &mut |r| {
+    g.each(
+        "STREET_LOCALITY",
+        &["street_locality_pid", "street_name", "street_type_code", "street_suffix_code", "locality_pid", "street_class_code"],
+        |r| {
             let Some(&loc) = li.get(&s(r, 4)) else { return Ok(()) };
             si.insert(s(r, 0), rs.len() as u32);
             rs.push(RawSt {
@@ -254,10 +212,9 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
     let geo: FxHashMap<&str, u8> = GEO.iter().enumerate().map(|(i, g)| (g.0, i as u8)).collect();
     let (pts, rows) = std::thread::scope(|sc| -> Result<_> {
         let pts = sc.spawn(|| -> Result<Vec<(u64, i32, i32, u8)>> {
-            let c = open()?;
             let mut v = Vec::with_capacity(16_200_000);
-            each(&c, "SELECT address_detail_pid,latitude,longitude,geocode_type_code FROM ADDRESS_DEFAULT_GEOCODE", &mut |r| {
-                if let (Some((p, d)), Ok(la), Ok(lo)) = (pid(&s(r, 0)), r.get::<_, f64>(1), r.get::<_, f64>(2)) {
+            g.each("ADDRESS_DEFAULT_GEOCODE", &["address_detail_pid", "latitude", "longitude", "geocode_type_code"], |r| {
+                if let (Some((p, d)), Ok(la), Ok(lo)) = (pid(r[0]), r[1].parse::<f64>(), r[2].parse::<f64>()) {
                     v.push((
                         (p as u64) << 32 | d as u64,
                         (la * 1e7).round() as i32,
@@ -274,10 +231,39 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
         let mut parcels: Vec<u8> = vec![];
         let mut rows: Vec<(u32, u32, u32, Addr)> = Vec::with_capacity(16_100_000);
         let mut bad = 0u32;
-        each(
-            &c,
-            "SELECT address_detail_pid,street_locality_pid,number_first_prefix,number_first,number_first_suffix,number_last,number_last_suffix,flat_type_code,flat_number_prefix,flat_number,flat_number_suffix,level_type_code,level_number_prefix,level_number,level_number_suffix,lot_number_prefix,lot_number,lot_number_suffix,building_name,postcode,confidence,alias_principal,primary_secondary,legal_parcel_id FROM ADDRESS_DETAIL WHERE coalesce(date_retired,'')=''",
-            &mut |r| {
+        g.each(
+            "ADDRESS_DETAIL",
+            &[
+                "address_detail_pid",
+                "street_locality_pid",
+                "number_first_prefix",
+                "number_first",
+                "number_first_suffix",
+                "number_last",
+                "number_last_suffix",
+                "flat_type_code",
+                "flat_number_prefix",
+                "flat_number",
+                "flat_number_suffix",
+                "level_type_code",
+                "level_number_prefix",
+                "level_number",
+                "level_number_suffix",
+                "lot_number_prefix",
+                "lot_number",
+                "lot_number_suffix",
+                "building_name",
+                "postcode",
+                "confidence",
+                "alias_principal",
+                "primary_secondary",
+                "legal_parcel_id",
+                "date_retired",
+            ],
+            |r| {
+                if !r[24].is_empty() {
+                    return Ok(());
+                }
                 let (Some((p, d)), Some(&street)) = (pid(&s(r, 0)), si.get(&s(r, 1))) else {
                     bad += 1;
                     return Ok(());
@@ -286,13 +272,11 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
                 let lot = format!("{}{}{}", s(r, 15), s(r, 16), s(r, 17));
                 let e = [s(r, 2), s(r, 4), s(r, 6), s(r, 8), s(r, 10), s(r, 12), s(r, 14), lot, s(r, 18)];
                 let ext = if e.iter().all(String::is_empty) { 0 } else { ext.id(&e.join("\t")) };
-                let conf = match r.get_ref(20) {
-                    Ok(ValueRef::Real(f)) => f as i32,
-                    Ok(ValueRef::Integer(i)) => i as i32,
-                    x => anyhow::bail!("address {} has the confidence {x:?}, which is not a number", s(r, 0)),
-                }
-                .clamp(-1, 2)
-                    + 1;
+                let conf = r[20]
+                    .parse::<f64>()
+                    .with_context(|| format!("address {} has the confidence '{}', which is not a number", r[0], r[20]))?
+                    as i32;
+                let conf = conf.clamp(-1, 2) + 1;
                 let at = parcels.len() as u32;
                 let pl = s(r, 23);
                 parcels.push(pl.len().min(255) as u8);
@@ -498,32 +482,28 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
         .enumerate()
         .map(|(i, x)| Key { loc: x.loc, name: x.name, street: i as u32, typ: x.typ, suffix: x.suffix, alias: 0 })
         .collect();
-    each_if(
-        "STREET_LOCALITY_ALIAS",
-        "SELECT street_locality_pid,street_name,street_type_code,street_suffix_code FROM STREET_LOCALITY_ALIAS",
-        &mut |r| {
-            if let Some(&x) = si.get(&s(r, 0))
-                && snew[x as usize] != u32::MAX
-            {
-                let i = snew[x as usize];
-                let k = Key {
-                    loc: streets[i as usize].loc,
-                    name: names.id(&norm(&s(r, 1))),
-                    street: i,
-                    typ: types.id(&norm(&s(r, 2))) as u16,
-                    suffix: *sfx.get(&s(r, 3)).unwrap_or(&0),
-                    alias: 1,
-                };
-                let x = &streets[i as usize];
-                if (k.name, k.typ, k.suffix) != (x.name, x.typ, x.suffix) {
-                    keys.push(k);
-                }
+    g.each("STREET_LOCALITY_ALIAS", &["street_locality_pid", "street_name", "street_type_code", "street_suffix_code"], |r| {
+        if let Some(&x) = si.get(&s(r, 0))
+            && snew[x as usize] != u32::MAX
+        {
+            let i = snew[x as usize];
+            let k = Key {
+                loc: streets[i as usize].loc,
+                name: names.id(&norm(&s(r, 1))),
+                street: i,
+                typ: types.id(&norm(&s(r, 2))) as u16,
+                suffix: *sfx.get(&s(r, 3)).unwrap_or(&0),
+                alias: 1,
+            };
+            let x = &streets[i as usize];
+            if (k.name, k.typ, k.suffix) != (x.name, x.typ, x.suffix) {
+                keys.push(k);
             }
-            Ok(())
-        },
-    )?;
+        }
+        Ok(())
+    })?;
     let mut lkeys: Vec<LocKey> = locs.iter().enumerate().map(|(i, l)| LocKey { name: l.name, loc: i as u32, alias: 0 }).collect();
-    each_if("LOCALITY_ALIAS", "SELECT locality_pid,name FROM LOCALITY_ALIAS", &mut |r| {
+    g.each("LOCALITY_ALIAS", &["locality_pid", "name"], |r| {
         let nm = s(r, 1);
         let nm = nm.split(" (").next().unwrap();
         if let Some(&x) = li.get(&s(r, 0))
@@ -668,7 +648,7 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
     by_pid.sort_unstable_by_key(k);
     let find = |p: &str| pid(p).and_then(|x| by_pid.binary_search_by_key(&x, k).ok()).map(|i| by_pid[i]);
     let mut alias_of: Vec<[u32; 2]> = vec![];
-    each_if("ADDRESS_ALIAS", "SELECT alias_pid,principal_pid FROM ADDRESS_ALIAS", &mut |r| {
+    g.each("ADDRESS_ALIAS", &["alias_pid", "principal_pid"], |r| {
         if let (Some(a), Some(p)) = (find(&s(r, 0)), find(&s(r, 1))) {
             alias_of.push([a, p]);
         }
@@ -676,7 +656,7 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
     })?;
     alias_of.sort_unstable();
     alias_of.dedup_by_key(|x| x[0]);
-    let links = history.map(|h| links(h, &find)).transpose()?.unwrap_or_default();
+    let links = links(g, &find)?;
     let mut link_of: Vec<[u32; 2]> = links.iter().enumerate().map(|(i, l)| [l.addr, i as u32]).collect();
     link_of.sort_unstable();
     log(format!(

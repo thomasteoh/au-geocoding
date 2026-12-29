@@ -1,0 +1,6 @@
+# Only what the build needs. Data must never reach the image.
+*
+!Cargo.toml
+!Cargo.lock
+!src
+!site

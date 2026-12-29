@@ -16,5 +16,6 @@ An error has an HTTP status, a code and a message describing the correction requ
 | 413 | `too_many_rows` | The batch exceeds the row limit. |
 | 429 | `slow_down` | The limit for requests without a key was exceeded. `Retry-After` gives the wait in seconds. |
 | 500 | `internal` | Server error. The request can be retried once. |
+| 503 | `no_data` | The server has no address data yet. |
 
 A search without a match is not an error. It returns HTTP 200 with the status `not_found`.

@@ -95,11 +95,11 @@ A set of 500 reference addresses had their street types removed and other damage
 - PO box postcodes outside Victoria are missing, and only five in Victoria are present.
 - About 98,000 streets marked unconfirmed in G-NAF, and those with no point, are left out when they have no addresses.
 - `/v1/changes` compares each release with the one before, so a point that drifts by under 1 m each time is never reported.
-- `geoau.db` holds the API keys and has no backup. A failed weekly refresh sends no alert; it only shows in the service log.
+- A failed backup or landmark refresh shows in `/healthz` and `/metrics`, but geoau sends no alert itself. Daily backups stay on the same machine unless they are copied elsewhere.
+- data.gov.au blocks some networks, including the server this was built on. The request for the latest release was tested only against a made-up reply.
 - Corners are found from houses, not road lines. Two parallel streets a short block apart can still be called a corner with high confidence.
 - Suburb answers have a point and a box, and no boundary.
 - Census areas and council areas are not returned. Both need more source data.
-- `geoau build` reads the SQLite copy made by the older system's loader. It should read the G-NAF download directly.
 
 ## How it is checked
 
@@ -109,13 +109,22 @@ A formal proof would show that the code matches a specification. The hard part h
 - **Small algorithms.** Unit tests try every pair of 364 short words against a second, plain implementation of edit distance, and confirm that the typo index finds a word exactly when it is one edit away. Nearest-address search is compared with a full scan.
 - **Answers.** `geoau check --contract 3000` takes real addresses and changes them: a letter, range, level, unit or direction that isn't there, extra words, another state's postcode, other case and spacing. A difference must show in the notes and lower the confidence. Spelling that means nothing must change nothing.
 - **Known failures.** `geoau check --golden tests/unsure.tsv` holds searches that must never get a confident answer.
-- **Releases.** `geoau build` stops when addresses have no point or an unreadable confidence. `geoau compare` stops when a state is missing or loses more than 2% of its addresses. `scripts/new-release.sh` can be interrupted anywhere and run again.
+- **Releases.** `geoau build` stops when addresses have no point or an unreadable confidence. `geoau hydrate` stops when a state is missing or loses more than 2% of its addresses. It can be interrupted anywhere and run again.
 
 In the code, `Match::differs` records a difference together with the best confidence it allows, so a note can't be forgotten while the confidence stays high.
 
+## Image and data
+
+The image holds one program on a base with no shell. Data is in one folder outside it, so a new program and new data never depend on each other.
+
+- **The source is read as published.** `src/gnaf.rs` reads the G-NAF zip without unpacking it, and finds columns by name. The result was byte for byte the same as the file built through the older system's 12 GB SQLite copy, and took 68 seconds instead of about 150.
+- **The server reloads itself.** It looks at the data files every 5 seconds. When they change it opens the new ones, and only if that works does it finish its current requests and start again in the same process. The listening socket stays open, so callers wait and are not refused. Under load, 14,305 searches across a reload all succeeded, and the slowest took 2.2 seconds. A damaged file is logged and ignored.
+- **Loading is safe to stop.** New files are built under other names. Once they are complete, `hydrate.ready` is written, and the next run finishes the move if this one doesn't.
+- **A backup ends with its manifest.** One that was cut short has none, and is refused. SQLite makes the database copies, so a backup is consistent while the server writes.
+
 ## Landmarks
 
-OpenStreetMap places are in their own file, `places.bin` (74 MB, 525,046 places), so they can be rebuilt weekly without touching addresses, and so the two licences stay apart. Reading the 985 MB Australian extract takes about 20 seconds.
+OpenStreetMap places are in their own file, `places.bin` (74 MB, about 523,000 places), so they can be rebuilt without touching addresses, and so the two licences stay apart. Reading the 985 MB Australian extract takes about 20 seconds.
 
 Each name is split into words, and each word lists the names that use it. The words for a place's kind ("station", "supermarket") are indexed with its name. A query is read as a whole name, and as every split into something and where it is. The "where" is itself looked up as a landmark or an address. Penalties are on the address scale, so the better reading wins. Rank comes from the kind of place, its size and whether it has a Wikidata or Wikipedia entry.
 

@@ -1,9 +1,12 @@
 mod api;
+mod backup;
 mod build;
 mod check;
 mod context;
 mod file;
+mod gnaf;
 mod history;
+mod hydrate;
 mod landmarks;
 mod places;
 mod reverse;
@@ -11,7 +14,7 @@ mod search;
 mod site;
 mod store;
 mod text;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::{
     net::SocketAddr,
@@ -20,18 +23,21 @@ use std::{
 #[derive(Parser)]
 #[command(name = "geoau", version, about)]
 struct Cli {
-    /// The data file made by `geoau build`
-    #[arg(long, global = true, env = "GEOAU_DATA", default_value = "data/geoau.bin")]
-    data: PathBuf,
-    /// The landmarks file made by `geoau places`. Without it only addresses are searched
-    #[arg(long, global = true, env = "GEOAU_PLACES", default_value = "data/places.bin")]
-    places: PathBuf,
-    /// Where keys, counts and difficult searches are kept
-    #[arg(long, global = true, env = "GEOAU_DB", default_value = "data/geoau.db")]
-    db: PathBuf,
-    /// Changes between data releases, made by `geoau compare`
-    #[arg(long, global = true, env = "GEOAU_HISTORY", default_value = "data/history.db")]
-    history: PathBuf,
+    /// The data folder, which holds everything geoau reads and writes
+    #[arg(long, global = true, env = "GEOAU_DIR", default_value = "data")]
+    dir: PathBuf,
+    /// The address file, if it is not geoau.bin in the data folder
+    #[arg(long, global = true, env = "GEOAU_DATA")]
+    data: Option<PathBuf>,
+    /// The landmarks file, if it is not places.bin in the data folder
+    #[arg(long, global = true, env = "GEOAU_PLACES")]
+    places: Option<PathBuf>,
+    /// The database of keys, counts and difficult searches, if it is not geoau.db in the data folder
+    #[arg(long, global = true, env = "GEOAU_DB")]
+    db: Option<PathBuf>,
+    /// The record of changes between releases, if it is not history.db in the data folder
+    #[arg(long, global = true, env = "GEOAU_HISTORY")]
+    history: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -44,19 +50,52 @@ enum Cmd {
         /// Refuse API calls that have no key
         #[arg(long, env = "GEOAU_REQUIRE_KEY")]
         require_key: bool,
+        /// Proxies whose X-Forwarded-For is believed, and which may read /metrics: addresses or ranges such as 10.89.0.0/16.
+        /// This machine always is one
+        #[arg(long, env = "GEOAU_TRUSTED_PROXY", value_delimiter = ',')]
+        trusted_proxy: Vec<api::Range>,
+        /// Check for a newer map this often, in days, and rebuild the landmarks. 0 is never
+        #[arg(long, env = "GEOAU_REFRESH_DAYS", default_value_t = 0)]
+        refresh_days: u64,
+        /// Make a backup in this folder every day and keep the newest 14
+        #[arg(long, env = "GEOAU_BACKUP_DIR")]
+        backup_dir: Option<PathBuf>,
     },
-    /// Build the data file from a SQLite copy of G-NAF
+    /// Fill the data folder, or bring it up to date. A running server picks up the result by itself
+    Hydrate(hydrate::Sources),
+    /// Copy what can't be made again (keys, logs, recorded changes and enrich.tsv) into one file. Safe while the server runs
+    Backup {
+        /// A file, a folder, or - for standard output
+        out: String,
+        /// Add the address and landmark files, so that the copy works without a new build
+        #[arg(long)]
+        full: bool,
+        /// When backing up to a folder, how many backups to keep there
+        #[arg(long, default_value_t = 14)]
+        keep: usize,
+    },
+    /// Put back a backup, after checking all of it. The server must be stopped, or not yet have any data
+    Restore {
+        /// A file, or - for standard input
+        from: String,
+        /// Replace existing API keys. The replaced files are kept as *.prev.*
+        #[arg(long)]
+        force: bool,
+    },
+    /// Ask the server on this machine whether it is ready
+    Health {
+        #[arg(long, env = "GEOAU_LISTEN", default_value = "127.0.0.1:8080")]
+        listen: SocketAddr,
+    },
+    /// Build the data file from a G-NAF release: the zip as downloaded, or the folder it unpacks to
     Build {
         #[arg(long)]
-        from: String,
+        from: PathBuf,
         #[arg(long)]
         out: PathBuf,
-        /// Shown to users, such as "G-NAF November 2026"
+        /// Shown to users, such as "G-NAF November 2026". Read from the release when left out
         #[arg(long)]
-        release: String,
-        /// The folder of G-NAF files holding *_ADDRESS_FEATURE_psv.psv, which links old addresses to new ones
-        #[arg(long)]
-        links: Option<PathBuf>,
+        release: Option<String>,
     },
     /// Build the landmarks file from an OpenStreetMap extract (.osm.pbf)
     Places {
@@ -129,12 +168,16 @@ fn engine(p: &Path) -> Result<search::Engine> {
     Ok(search::Engine::new(file::Data::open(p)?))
 }
 /// With landmarks too, when there is a file of them.
-fn full(data: &Path, places: &Path) -> Result<search::Engine> {
+pub fn full(data: &Path, places: &Path) -> Result<search::Engine> {
     let mut e = engine(data)?;
     if places.exists() {
         e.places = Some(places::Places::open(places)?);
     }
     Ok(e)
+}
+struct Run {
+    f: hydrate::Files,
+    cmd: Cmd,
 }
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -143,36 +186,49 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
     let c = Cli::parse();
+    let or = |p: Option<PathBuf>, n: &str| p.unwrap_or_else(|| c.dir.join(n));
+    let c = Run {
+        f: hydrate::Files {
+            data: or(c.data, "geoau.bin"),
+            places: or(c.places, "places.bin"),
+            db: or(c.db, "geoau.db"),
+            history: or(c.history, "history.db"),
+            dir: c.dir,
+        },
+        cmd: c.cmd,
+    };
     match c.cmd {
-        Cmd::Serve { listen, require_key } => {
-            let t = std::time::Instant::now();
-            let e = full(&c.data, &c.places)?;
-            e.d.warm();
-            tracing::info!("{} with {} addresses ready in {:.2}s", e.d.meta.get(0), e.current, t.elapsed().as_secs_f32());
-            if let Some(p) = &e.places {
-                p.warm();
-                tracing::info!("{} landmarks, map of {}", p.spots.len(), p.meta.get(0));
-            }
-            let s = site::Site::new(e.current, e.places.as_ref().map_or(0, |p| p.spots.len()), e.d.meta.get(0));
-            api::serve(api::App::new(e, store::Store::start(&c.db)?, history::History::new(c.history), s, !require_key), listen).await
+        Cmd::Serve { listen, require_key, trusted_proxy, refresh_days, backup_dir } => {
+            let set = api::Settings { listen, open: !require_key, proxies: trusted_proxy, refresh_days, backup_dir };
+            api::run(c.f, set).await
         }
-        Cmd::Build { from, out, release, links } => {
+        Cmd::Hydrate(s) => hydrate::run(&c.f, &s),
+        Cmd::Backup { out, full, keep } => backup::run(&c.f, &out, full, keep),
+        Cmd::Restore { from, force } => backup::restore(&c.f, &from, force),
+        Cmd::Health { listen } => {
+            let at = if listen.ip().is_unspecified() { SocketAddr::from(([127, 0, 0, 1], listen.port())) } else { listen };
+            println!("{}", ureq::get(format!("http://{at}/healthz")).call()?.body_mut().read_to_string()?);
+            Ok(())
+        }
+        Cmd::Build { from, out, release } => {
             let part = out.with_extension("part");
-            build::build(&from, links.as_deref(), &part, &release)?;
+            let g = gnaf::Release::open(&from)?;
+            let release = release.or_else(|| g.name()).context("the release has no name; give one with --release")?;
+            build::build(&g, &part, &release)?;
             file::verify(&part)?;
             std::fs::rename(part, out)?;
             Ok(())
         }
         Cmd::Places { from, out, extra, release } => {
             let part = out.with_extension("part");
-            places::build(&engine(&c.data)?, &from, extra.as_deref(), &part, &release)?;
+            places::build(&engine(&c.f.data)?, &from, extra.as_deref(), &part, &release)?;
             places::Places::open(&part)?;
             Ok(std::fs::rename(part, out)?)
         }
-        Cmd::Verify => file::verify(&c.data),
+        Cmd::Verify => file::verify(&c.f.data),
         Cmd::ListPlaces => {
             use std::io::Write;
-            let p = places::Places::open(&c.places)?;
+            let p = places::Places::open(&c.f.places)?;
             let mut o = std::io::BufWriter::new(std::io::stdout().lock());
             for (i, s) in p.spots.iter().enumerate() {
                 let (a, by) = p.street_address(i as u32).unwrap_or_default();
@@ -190,9 +246,9 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Compare { old, new, force } => history::compare(&engine(&old)?, &engine(&new)?, &c.history, force),
+        Cmd::Compare { old, new, force } => history::compare(&engine(&old)?, &engine(&new)?, &c.f.history, force),
         Cmd::Search { suggest, q } => {
-            let e = full(&c.data, &c.places)?;
+            let e = full(&c.f.data, &c.f.places)?;
             for q in q {
                 println!(
                     "{}",
@@ -206,7 +262,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Check { golden, sample, show, contract, dump } => {
-            let e = full(&c.data, &c.places)?;
+            let e = full(&c.f.data, &c.f.places)?;
             if let Some(f) = dump {
                 return check::dump(&e, sample, &f);
             }
@@ -219,7 +275,7 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Key { cmd } => {
-            let d = store::open(&c.db)?;
+            let d = store::open(&c.f.db)?;
             match cmd {
                 KeyCmd::Add { name } => println!("{}\nThis is the only time the key is shown.", store::add_key(&d, &name)?),
                 KeyCmd::List => {
@@ -240,7 +296,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Report { limit } => {
-            let d = store::open(&c.db)?;
+            let d = store::open(&c.f.db)?;
             let dump = |title: &str, sql: &str| -> Result<()> {
                 println!("{title}");
                 let mut q = d.prepare(sql)?;

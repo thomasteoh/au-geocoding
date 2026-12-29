@@ -353,6 +353,28 @@ fn settle(e: &Engine, text: &str, la: i32, lo: i32, reach: u16) -> Option<String
     e.addresses(text, 3).0.results.into_iter().find(good).map(|p| p.address)
 }
 
+/// Fails if the file of other facts can't be read.
+pub fn check_extra(p: &Path) -> Result<()> {
+    Extra::read(p).map(|_| ())
+}
+/// The day a map was made, as its header says, such as "28 December 2026". Failing that, the day of the file.
+pub fn map_date(p: &Path) -> Result<String> {
+    let mut b = osmpbf::BlobReader::from_path(p).with_context(|| format!("opening {}", p.display()))?;
+    let head = b.next().with_context(|| format!("{} is empty", p.display()))??.to_headerblock()?;
+    let at = match head.osmosis_replication_timestamp() {
+        Some(t) => t,
+        None => std::fs::metadata(p)?.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64,
+    };
+    let c = rusqlite::Connection::open_in_memory()?;
+    let (d, m, y): (u32, u32, String) = c.query_row(
+        "SELECT CAST(strftime('%d',?1,'unixepoch') AS INTEGER),CAST(strftime('%m',?1,'unixepoch') AS INTEGER),strftime('%Y',?1,'unixepoch')",
+        [at],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    const M: [&str; 12] =
+        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    Ok(format!("{d} {} {y}", M[m as usize - 1]))
+}
 pub fn build(e: &Engine, map: &Path, extra: Option<&Path>, out: &Path, release: &str) -> Result<()> {
     let t0 = std::time::Instant::now();
     let log = |m: String| eprintln!("[{:>5.1}s] {m}", t0.elapsed().as_secs_f32());
