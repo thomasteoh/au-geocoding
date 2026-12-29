@@ -36,6 +36,10 @@ impl Files {
     pub fn extra(&self) -> PathBuf {
         self.dir.join("enrich.tsv")
     }
+    /// Changes from before the first release loaded here. Made once by scripts/past.py and scripts/past-places.sh.
+    pub fn past(&self) -> PathBuf {
+        self.history.with_file_name("past.db")
+    }
     /// Its time is when the map was last checked for news.
     pub fn checked(&self) -> PathBuf {
         self.dir.join("map.checked")
@@ -323,6 +327,12 @@ fn landmarks(f: &Files, s: &Sources, always: bool) -> Result<()> {
         }
     }
     let day = p.meta.get(0);
+    // A map can be the wrong one or an older one. That must not stop the landmarks being replaced.
+    if let Ok(o) = places::Places::open(&f.places)
+        && let Err(x) = history::compare_places(&o, &p, &f.history, 1)
+    {
+        eprintln!("The changes to landmarks were not recorded: {x:#}");
+    }
     let mut e = e;
     e.places = Some(p);
     if !s.partial {

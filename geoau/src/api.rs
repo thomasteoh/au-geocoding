@@ -25,6 +25,8 @@ use std::{
 };
 
 pub struct App {
+    /// The release answers come from, such as "2026-11".
+    release: Option<String>,
     pub e: Engine,
     pub s: Store,
     pub h: History,
@@ -217,6 +219,7 @@ fn ms(t: Instant) -> f64 {
 impl App {
     pub fn new(e: Engine, s: Store, h: History, site: site::Site, set: Settings) -> Self {
         Self {
+            release: crate::build::release_id(e.d.meta.get(0)),
             e,
             s,
             h,
@@ -268,7 +271,7 @@ async fn search(State(a): S, q: Result<Query<HashMap<String, String>>, axum::ext
         Some("geojson") => return Ok(Json(geojson(&r.results)).into_response()),
         Some(x) => return Err(bad(format!("Unknown format '{x}'. Use json or geojson."))),
     }
-    Ok(Json(json!({ "query": line, "status": r.status, "results": r.results, "took_ms": ms(t) })).into_response())
+    Ok(Json(json!({ "query": line, "status": r.status, "release": a.release, "results": r.results, "took_ms": ms(t) })).into_response())
 }
 async fn suggest(State(a): S, q: Result<Query<HashMap<String, String>>, axum::extract::rejection::QueryRejection>) -> R {
     let t = Instant::now();
@@ -296,8 +299,29 @@ async fn reverse(State(a): S, q: Result<Query<HashMap<String, String>>, axum::ex
     }
     Ok(Json(json!({ "status": if r.is_empty() { Status::NotFound } else { Status::Ok }, "results": r, "took_ms": ms(t) })).into_response())
 }
-async fn address(State(a): S, Path(id): Path<String>) -> R {
+/// A release or a date: "2026-11" or "2026-11-30".
+fn when(k: &str, v: &str) -> Result<String, Oops> {
+    let v = v.trim();
+    let ok = v.is_ascii()
+        && matches!(v.len(), 7 | 10)
+        && v.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
+        && ("01"..="12").contains(&&v[5..7]);
+    if ok { Ok(v.into()) } else { Err(bad(format!("'{k}' must look like 2026-11 or 2026-11-30."))) }
+}
+async fn address(
+    State(a): S,
+    Path(id): Path<String>,
+    q: Result<Query<HashMap<String, String>>, axum::extract::rejection::QueryRejection>,
+) -> R {
     a.s.send(Event::Count { endpoint: "address", outcome: "ok" });
+    if let Some(at) = args(q, &["at"])?.get("at") {
+        let (at, k) = (when("at", at)?, id.to_ascii_uppercase());
+        return match look(a.clone(), move |a| a.h.at(&a.e, &k, &at)).await? {
+            Some(Ok(v)) => Ok(Json(v).into_response()),
+            Some(Err(e)) => Err(bad(e)),
+            None => Err(Oops(StatusCode::NOT_FOUND, "no_such_address", format!("No address has the id '{id}'."))),
+        };
+    }
     let i =
         a.e.by_id(&id.to_ascii_uppercase())
             .ok_or_else(|| Oops(StatusCode::NOT_FOUND, "no_such_address", format!("No address has the id '{id}'.")))?;
@@ -319,20 +343,48 @@ async fn history(State(a): S, Path(id): Path<String>) -> R {
     v.map(|v| Json(v).into_response())
         .ok_or_else(|| Oops(StatusCode::NOT_FOUND, "no_such_address", format!("No address has the id '{id}'.")))
 }
+async fn landmark(State(a): S, Path((k, n)): Path<(String, String)>) -> R {
+    a.s.send(Event::Count { endpoint: "history", outcome: "ok" });
+    let id = format!("{k}/{n}");
+    let x = id.clone();
+    let v = if osm_of(&id).is_some() { look(a.clone(), move |a| a.h.landmark(&a.e, &x)).await? } else { None };
+    v.map(|v| Json(v).into_response())
+        .ok_or_else(|| Oops(StatusCode::NOT_FOUND, "no_such_landmark", format!("No landmark has the id '{id}'.")))
+}
+async fn recheck(State(a): S, axum::Extension(Keyed(keyed)): axum::Extension<Keyed>, b: Bytes) -> R {
+    let t = Instant::now();
+    let v: Vec<Stored> = serde_json::from_slice(&b)
+        .map_err(|e| bad(format!("Send a JSON array of objects with 'id', and optionally 'address', 'lat', 'lon' and 'since': {e}")))?;
+    let m = if keyed { MAX_ROWS } else { FREE_ROWS };
+    if v.len() > m {
+        return Err(Oops(StatusCode::PAYLOAD_TOO_LARGE, "too_many_rows", format!("{} rows sent; the limit is {m}.", v.len())));
+    }
+    for s in &v {
+        if let Some(d) = &s.since {
+            when("since", d)?;
+        }
+        if s.lat.is_some() != s.lon.is_some() {
+            return Err(bad("Send 'lat' and 'lon' together."));
+        }
+    }
+    let _p = a.batches.acquire().await.map_err(|_| bad("shutting down"))?;
+    let r = look(a.clone(), move |a| a.h.recheck(&a.e, &v)).await?;
+    a.s.send(Event::Count { endpoint: "recheck", outcome: "ok" });
+    Ok(Json(json!({ "results": r, "took_ms": ms(t) })).into_response())
+}
 async fn releases(State(a): S) -> R {
     a.s.send(Event::Count { endpoint: "releases", outcome: "ok" });
     Ok(Json(look(a.clone(), |a| a.h.releases(&a.e)).await?).into_response())
 }
 async fn changes(State(a): S, q: Result<Query<HashMap<String, String>>, axum::extract::rejection::QueryRejection>) -> R {
-    let m = args(q, &["since", "state", "type", "limit", "after"])?;
+    let m = args(q, &["since", "of", "state", "type", "limit", "after"])?;
     let since = m.get("since").map(|s| s.trim()).ok_or_else(|| bad("Missing 'since'. Send a date or a release, such as 2026-11."))?;
-    let ok = since.is_ascii()
-        && matches!(since.len(), 7 | 10)
-        && since.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
-        && ("01"..="12").contains(&&since[5..7]);
-    if !ok {
-        return Err(bad("'since' must look like 2026-11 or 2026-11-30."));
-    }
+    let since = when("since", since)?;
+    let landmarks = match m.get("of").map(String::as_str) {
+        None | Some("addresses") => false,
+        Some("landmarks") => true,
+        Some(x) => return Err(bad(format!("Unknown value '{x}' for 'of'. Use addresses or landmarks."))),
+    };
     let state = match m.get("state") {
         Some(s) => {
             Some(text::STATES[text::state_tail(&text::tokens(s, false)).ok_or_else(|| bad(format!("Unknown state '{s}'.")))?.0 as usize])
@@ -344,10 +396,11 @@ async fn changes(State(a): S, q: Result<Query<HashMap<String, String>>, axum::ex
         kinds.push(*KINDS.iter().find(|k| **k == t).ok_or_else(|| bad(format!("Unknown type '{t}'. Use {}.", KINDS.join(", "))))?);
     }
     let f = Filter {
-        since: since[..7].into(),
+        since: if landmarks { since } else { since[..7].into() },
+        landmarks,
         state,
         kinds,
-        after: num(&m, "after", Some(0i64), 0, i64::MAX)?,
+        after: m.get("after").map(|_| num(&m, "after", None, 0, i64::MAX / 2)).transpose()?,
         limit: num(&m, "limit", Some(100usize), 1, 1000)?,
     };
     a.s.send(Event::Count { endpoint: "changes", outcome: "ok" });
@@ -633,6 +686,8 @@ pub fn router(a: Arc<App>) -> Router {
         .route("/reverse", get(reverse))
         .route("/address/{id}", get(address))
         .route("/address/{id}/history", get(history))
+        .route("/landmark/{kind}/{id}/history", get(landmark))
+        .route("/recheck", post(recheck))
         .route("/changes", get(changes))
         .route("/releases", get(releases))
         .route("/suburbs", get(suburbs))

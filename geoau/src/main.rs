@@ -8,6 +8,7 @@ mod gnaf;
 mod history;
 mod hydrate;
 mod landmarks;
+mod past;
 mod places;
 mod reverse;
 mod search;
@@ -123,6 +124,26 @@ enum Cmd {
         /// Accept a state losing more than 2% of its addresses
         #[arg(long)]
         force: bool,
+    },
+    /// Load the changes between past releases, found by scripts/past.py, into past.db
+    Past {
+        /// The folder the script filled
+        #[arg(long)]
+        from: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Instead, measure how well rows of the current release agree with the data file
+        #[arg(long)]
+        agree: bool,
+    },
+    /// Add the changes between two landmark files to past.db
+    PastPlaces {
+        #[arg(long)]
+        old: PathBuf,
+        #[arg(long)]
+        new: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Answer searches from the command line
     Search {
@@ -247,6 +268,13 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Compare { old, new, force } => history::compare(&engine(&old)?, &engine(&new)?, &c.f.history, force),
+        Cmd::Past { from, out, agree } => {
+            let e = engine(&c.f.data)?;
+            if agree { past::agree(&e, &from) } else { past::load(&e, &from, &out, &c.f.history) }
+        }
+        Cmd::PastPlaces { old, new, out } => {
+            history::compare_places(&places::Places::open(&old)?, &places::Places::open(&new)?, &out, history::PAST)
+        }
         Cmd::Search { suggest, q } => {
             let e = full(&c.f.data, &c.f.places)?;
             for q in q {

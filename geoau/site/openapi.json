@@ -318,6 +318,15 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "name": "at",
+      "in": "query",
+      "required": false,
+      "description": "Return the address as at this release or date, such as 2023-06",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "responses": {
@@ -574,6 +583,20 @@
       }
      },
      {
+      "name": "of",
+      "in": "query",
+      "required": false,
+      "description": "What to list",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "addresses",
+        "landmarks"
+       ],
+       "default": "addresses"
+      }
+     },
+     {
       "name": "state",
       "in": "query",
       "required": false,
@@ -663,6 +686,199 @@
        "application/json": {
         "schema": {
          "type": "object"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/landmark/{kind}/{id}/history": {
+   "get": {
+    "operationId": "landmark_history",
+    "summary": "Recorded changes to one landmark",
+    "parameters": [
+     {
+      "name": "kind",
+      "in": "path",
+      "required": true,
+      "description": "First part of osm_id",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "node",
+        "way",
+        "relation"
+       ]
+      }
+     },
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "description": "Second part of osm_id",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "current": {
+           "anyOf": [
+            {
+             "$ref": "#/components/schemas/Place"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "changes": {
+           "type": "array",
+           "items": {
+            "type": "object"
+           }
+          },
+          "recorded_from": {
+           "type": [
+            "string",
+            "null"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/recheck": {
+   "post": {
+    "operationId": "recheck",
+    "summary": "Compare stored matches with the current data",
+    "parameters": [],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "results": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "id": {
+              "type": "string"
+             },
+             "status": {
+              "type": "string",
+              "enum": [
+               "same",
+               "changed",
+               "replaced",
+               "retired",
+               "removed",
+               "unknown"
+              ]
+             },
+             "changed": {
+              "type": "array",
+              "items": {
+               "type": "string"
+              }
+             },
+             "distance_m": {
+              "type": "number"
+             },
+             "note": {
+              "type": "string"
+             },
+             "current": {
+              "anyOf": [
+               {
+                "$ref": "#/components/schemas/Place"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             }
+            }
+           }
+          },
+          "took_ms": {
+           "type": "number"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "array",
+        "maxItems": 100000,
+        "items": {
+         "type": "object",
+         "required": [
+          "id"
+         ],
+         "additionalProperties": false,
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "address": {
+           "type": "string"
+          },
+          "lat": {
+           "type": "number"
+          },
+          "lon": {
+           "type": "number"
+          },
+          "since": {
+           "type": "string"
+          }
+         }
         }
        }
       }
@@ -956,6 +1172,10 @@
      },
      "took_ms": {
       "type": "number"
+     },
+     "release": {
+      "type": "string",
+      "description": "G-NAF release the answer comes from"
      }
     }
    },
