@@ -1,6 +1,6 @@
 # Where landmark facts come from
 
-OpenStreetMap is the base and is refreshed weekly. The rest was gathered once, on 29 December 2026, by `scripts/enrich.py`. Its output, `enrich.tsv`, is laid over the map at each refresh. Nothing updates it, so it ages from the dates below.
+OpenStreetMap is the base and is refreshed weekly. The rest was gathered once, on 29 December 2026, by `scripts/enrich.py`. Its output, `enrich.tsv`, is laid over the map at each refresh. It is data, so it is not in the repository. Backups include it, and `geoau hydrate --extra` loads it. Nothing updates it, so it ages from the dates below.
 
 "Published" is what the publisher's page or file says. "Records as of" is how old the facts are, which can be much older.
 

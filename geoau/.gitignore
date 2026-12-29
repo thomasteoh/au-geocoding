@@ -1,2 +1,8 @@
 target/
 /data/
+/backups/
+*.tar
+*.zip
+*.pbf
+*.db
+enrich.tsv
