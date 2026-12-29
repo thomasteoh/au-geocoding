@@ -15,6 +15,6 @@ target/release/geoau serve
 
 Then open http://127.0.0.1:8080.
 
-To run the published image, see `compose.yml` and `site/docs/running.md`, which also covers loading data, keys, backups and moving to another machine. Data is never part of the repository or the image. `.github/workflows/geoau.yml` publishes `ghcr.io/thomasteoh/au-geocoding/geoau:edge` from main, and `:latest` from a tag such as `geoau/v1.0.0`.
+To run the published image, see `compose.yml` and `site/docs/running.md`, which also covers loading data, keys, backups and moving to another machine. Data is never part of the repository or the image. `.github/workflows/geoau.yml` publishes `ghcr.io/thomasteoh/au-geocoding/geoau:edge` from main, and `:latest` from a tag such as `v1.0.0`.
 
 After changing how matching works, run `geoau check --contract 3000`, `geoau check --golden tests/unsure.tsv`, `geoau check --sample 10000` and `geoau check --golden FILE` and compare with `docs/design.md`.
