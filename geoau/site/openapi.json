@@ -122,6 +122,16 @@
        "type": "boolean",
        "default": true
       }
+     },
+     {
+      "name": "places",
+      "in": "query",
+      "required": false,
+      "description": "Send false to leave out landmarks and businesses",
+      "schema": {
+       "type": "boolean",
+       "default": true
+      }
      }
     ],
     "responses": {
@@ -172,6 +182,16 @@
        "minimum": 1,
        "maximum": 20,
        "default": 6
+      }
+     },
+     {
+      "name": "places",
+      "in": "query",
+      "required": false,
+      "description": "Send false to leave out landmarks and businesses",
+      "schema": {
+       "type": "boolean",
+       "default": true
       }
      }
     ],
@@ -458,7 +478,19 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "name": "places",
+      "in": "query",
+      "required": false,
+      "description": "Send false to leave out landmarks and businesses",
+      "schema": {
+       "type": "boolean",
+       "default": true
+      }
+     }
+    ]
    }
   },
   "/v1/feedback": {
@@ -493,6 +525,147 @@
     "responses": {
      "202": {
       "description": "Received"
+     }
+    }
+   }
+  },
+  "/v1/address/{id}/history": {
+   "get": {
+    "summary": "Versions of an address and recorded changes to it",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "description": "G-NAF id",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "No such address"
+     }
+    }
+   }
+  },
+  "/v1/changes": {
+   "get": {
+    "summary": "Addresses that changed since a release",
+    "parameters": [
+     {
+      "name": "since",
+      "in": "query",
+      "required": true,
+      "description": "A release such as 2026-08, or a date",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "state",
+      "in": "query",
+      "required": false,
+      "description": "One state",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "type",
+      "in": "query",
+      "required": false,
+      "description": "Types separated by commas",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "description": "Results per page",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1000,
+       "default": 100
+      }
+     },
+     {
+      "name": "after",
+      "in": "query",
+      "required": false,
+      "description": "The next value from the page before",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "since": {
+           "type": "string"
+          },
+          "to": {
+           "type": "string"
+          },
+          "next": {
+           "type": [
+            "integer",
+            "null"
+           ]
+          },
+          "recorded_from": {
+           "type": "object"
+          },
+          "results": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Change"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Bad request"
+     }
+    }
+   }
+  },
+  "/v1/releases": {
+   "get": {
+    "summary": "Data releases compared so far",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
      }
     }
    }
@@ -531,7 +704,8 @@
        "street",
        "suburb",
        "postcode",
-       "intersection"
+       "intersection",
+       "place"
       ]
      },
      "address": {
@@ -562,7 +736,8 @@
        "street",
        "suburb",
        "postcode",
-       "unknown"
+       "unknown",
+       "place"
       ]
      },
      "confidence": {
@@ -724,6 +899,24 @@
      },
      "distance_m": {
       "type": "number"
+     },
+     "former_id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "category": {
+      "type": "string"
+     },
+     "nearest_address": {
+      "type": "string"
+     },
+     "osm_id": {
+      "type": "string"
+     },
+     "replaced_by": {
+      "type": "object"
      }
     }
    },
@@ -871,6 +1064,46 @@
         "type": "string"
        }
       }
+     }
+    }
+   },
+   "Change": {
+    "type": "object",
+    "properties": {
+     "release": {
+      "type": "string"
+     },
+     "type": {
+      "type": "string",
+      "enum": [
+       "added",
+       "retired",
+       "returned",
+       "removed",
+       "moved",
+       "edited"
+      ]
+     },
+     "id": {
+      "type": "string"
+     },
+     "address": {
+      "type": "string"
+     },
+     "before": {
+      "type": "object"
+     },
+     "after": {
+      "type": "object"
+     },
+     "distance_m": {
+      "type": "number"
+     },
+     "replaces": {
+      "type": "string"
+     },
+     "replaced_by": {
+      "type": "string"
      }
     }
    }

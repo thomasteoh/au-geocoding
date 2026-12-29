@@ -2,6 +2,9 @@ mod api;
 mod build;
 mod check;
 mod file;
+mod history;
+mod landmarks;
+mod places;
 mod reverse;
 mod search;
 mod site;
@@ -19,9 +22,15 @@ struct Cli {
     /// The data file made by `geoau build`
     #[arg(long, global = true, env = "GEOAU_DATA", default_value = "data/geoau.bin")]
     data: PathBuf,
+    /// The landmarks file made by `geoau places`. Without it only addresses are searched
+    #[arg(long, global = true, env = "GEOAU_PLACES", default_value = "data/places.bin")]
+    places: PathBuf,
     /// Where keys, counts and difficult searches are kept
     #[arg(long, global = true, env = "GEOAU_DB", default_value = "data/geoau.db")]
     db: PathBuf,
+    /// Changes between data releases, made by `geoau compare`
+    #[arg(long, global = true, env = "GEOAU_HISTORY", default_value = "data/history.db")]
+    history: PathBuf,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -44,6 +53,26 @@ enum Cmd {
         /// Shown to users, such as "G-NAF November 2026"
         #[arg(long)]
         release: String,
+        /// The folder of G-NAF files holding *_ADDRESS_FEATURE_psv.psv, which links old addresses to new ones
+        #[arg(long)]
+        links: Option<PathBuf>,
+    },
+    /// Build the landmarks file from an OpenStreetMap extract (.osm.pbf)
+    Places {
+        #[arg(long)]
+        from: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Shown to users, such as "28 December 2026"
+        #[arg(long)]
+        release: String,
+    },
+    /// Record what changed between two data files in the history file
+    Compare {
+        #[arg(long)]
+        old: PathBuf,
+        #[arg(long)]
+        new: PathBuf,
     },
     /// Answer searches from the command line
     Search {
@@ -85,6 +114,14 @@ enum KeyCmd {
 fn engine(p: &Path) -> Result<search::Engine> {
     Ok(search::Engine::new(file::Data::open(p)?))
 }
+/// With landmarks too, when there is a file of them.
+fn full(data: &Path, places: &Path) -> Result<search::Engine> {
+    let mut e = engine(data)?;
+    if places.exists() {
+        e.places = Some(places::Places::open(places)?);
+    }
+    Ok(e)
+}
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -95,26 +132,37 @@ async fn main() -> Result<()> {
     match c.cmd {
         Cmd::Serve { listen, require_key } => {
             let t = std::time::Instant::now();
-            let e = engine(&c.data)?;
+            let e = full(&c.data, &c.places)?;
             e.d.warm();
             tracing::info!("{} with {} addresses ready in {:.2}s", e.d.meta.get(0), e.current, t.elapsed().as_secs_f32());
-            let s = site::Site::new(e.current, e.d.meta.get(0));
-            api::serve(api::App::new(e, store::Store::start(&c.db)?, s, !require_key), listen).await
+            if let Some(p) = &e.places {
+                p.warm();
+                tracing::info!("{} landmarks, map of {}", p.spots.len(), p.meta.get(0));
+            }
+            let s = site::Site::new(e.current, e.places.as_ref().map_or(0, |p| p.spots.len()), e.d.meta.get(0));
+            api::serve(api::App::new(e, store::Store::start(&c.db)?, history::History::new(c.history), s, !require_key), listen).await
         }
-        Cmd::Build { from, out, release } => {
+        Cmd::Build { from, out, release, links } => {
             let part = out.with_extension("part");
-            build::build(&from, &part, &release)?;
+            build::build(&from, links.as_deref(), &part, &release)?;
             engine(&part)?;
             std::fs::rename(part, out)?;
             Ok(())
         }
+        Cmd::Places { from, out, release } => {
+            let part = out.with_extension("part");
+            places::build(&engine(&c.data)?, &from, &part, &release)?;
+            places::Places::open(&part)?;
+            Ok(std::fs::rename(part, out)?)
+        }
+        Cmd::Compare { old, new } => history::compare(&engine(&old)?, &engine(&new)?, &c.history),
         Cmd::Search { suggest, q } => {
-            let e = engine(&c.data)?;
+            let e = full(&c.data, &c.places)?;
             for q in q {
                 println!(
                     "{}",
                     if suggest {
-                        serde_json::to_string_pretty(&e.suggest(&q, 6))?
+                        serde_json::to_string_pretty(&e.suggest(&q, 6, true))?
                     } else {
                         serde_json::to_string_pretty(&e.search(&q, 5))?
                     }
@@ -123,7 +171,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Check { golden, sample, show, dump } => {
-            let e = engine(&c.data)?;
+            let e = full(&c.data, &c.places)?;
             if let Some(f) = dump {
                 return check::dump(&e, sample, &f);
             }

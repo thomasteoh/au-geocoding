@@ -13,6 +13,7 @@ bytemuck = { version = "1", features = ["derive"] }
 clap = { version = "4", features = ["derive", "env"] }
 csv = "1"
 memmap2 = "0.9"
+osmpbf = "0.3"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rayon = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }

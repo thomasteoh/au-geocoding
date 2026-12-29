@@ -5,7 +5,7 @@ Every endpoint describes a place the same way.
 | Field | Meaning |
 |---|---|
 | `id` | The G-NAF id. It is missing for streets, suburbs, postcodes, intersections, and buildings matched without a unit. |
-| `type` | `address`, `street`, `suburb`, `postcode` or `intersection`. |
+| `type` | `address`, `street`, `suburb`, `postcode`, `intersection` or `place`. |
 | `address` | The official address on one line. |
 | `location` | `lat` and `lon` in GDA2020, in degrees. |
 | `accuracy` | What the coordinates point to. See below. |
@@ -15,7 +15,10 @@ Every endpoint describes a place the same way.
 | `parts` | The address in pieces, for filling in a form. |
 | `parcel` | The land parcel id, where G-NAF has one. |
 | `main_address_id` | Set when this is a second address for a property. It is the id of the main one. |
+| `former_id` | Set when you searched for an older version of this address. It is the old id. |
+| `replaced_by` | For a retired address looked up by id, the address it became. |
 | `retired` | `true` when no data supplier lists the address any more. Left out otherwise. |
+| `name`, `category`, `nearest_address`, `osm_id` | For [landmarks and businesses](/docs/landmarks). |
 | `bounds` | For suburbs, `[west, south, east, north]` around its addresses. |
 | `distance_m` | For reverse lookups, metres from your point. |
 
@@ -42,7 +45,7 @@ A house number that doesn't exist returns the street with `low` confidence. geoa
 
 ## Retired addresses
 
-G-NAF keeps an address after its suppliers stop listing it, often because the building was knocked down, or the block was split or renumbered. About 1 million of its records are like this. geoau finds them, because old records still use them, but adds `"retired": true` and a note, and never rates them above `medium`. If a current address has the same number, you get that one. Autocomplete and reverse lookup leave retired addresses out.
+G-NAF keeps an address after its suppliers stop listing it, often because the building was knocked down, or the block was split or renumbered. About 1 million of its records are like this. geoau finds them, because old records still use them, but adds `"retired": true` and a note, and never rates them above `medium`. If it was renamed or renumbered, you get the current address instead, with a note saying so. If a current address has the same number, you get that one. Autocomplete and reverse lookup leave retired addresses out.
 
 ## Match
 
@@ -70,4 +73,5 @@ Accuracy is about the coordinates and confidence is about the match. An `exact` 
 | `estimated` | Worked out from neighbouring addresses. |
 | `street` | Somewhere on the street. |
 | `suburb` | Somewhere in the suburb. |
+| `place` | In the middle of a landmark or business. |
 | `postcode` | Around the middle of the postcode's addresses. |

@@ -8,6 +8,7 @@ Suggests complete addresses as someone types. Send the text on each keystroke, a
 |---|---|
 | `q` | What has been typed so far. |
 | `limit` | The most suggestions, 1 to 20. The default is 6. |
+| `places` | Send `false` to leave out [landmarks and businesses](/docs/landmarks). |
 
 ```
 curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/suggest?q=10+smith+st+coll"
