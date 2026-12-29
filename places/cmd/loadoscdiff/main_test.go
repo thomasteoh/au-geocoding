@@ -129,3 +129,37 @@ func TestApplyDiff(t *testing.T) {
 		t.Errorf("anchor = %d %q (%v)", seq, anchor, err)
 	}
 }
+
+// The region follows the dataset: a national one must not lose a POI because
+// someone edited it outside Victoria.
+func TestDatasetBBox(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE address (state TEXT); INSERT INTO address VALUES ('VIC')`); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := datasetBBox(db); err != nil || b != vicBBox {
+		t.Errorf("VIC only: %q, %v", b, err)
+	}
+	for _, st := range []string{"ACT", "WA"} {
+		if _, err := db.Exec(`UPDATE address SET state = 'VIC'; INSERT INTO address VALUES (?)`, st); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := datasetBBox(db); err != nil || b != auBBox {
+			t.Errorf("with %s: %q, %v", st, b, err)
+		}
+	}
+	b, err := parseBBox(auBBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range [][2]float64{{-33.87, 151.21}, {-31.95, 115.86}, {-10.42, 105.67}, {-29.04, 167.95}} {
+		if !inBBox(p, b) {
+			t.Errorf("%v is outside %s", p, auBBox)
+		}
+	}
+}

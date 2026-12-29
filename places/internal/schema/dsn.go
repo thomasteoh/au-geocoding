@@ -47,6 +47,34 @@ func OpenWriter(path string) (db *sql.DB, release func(), err error) {
 	return db, release, nil
 }
 
+// WriterBulkDSN is the DSN a bulk loader (loadreal) opens its staging file
+// with. journal_mode=OFF and synchronous=OFF are the mandated fast-load
+// pragmas for the P1 build (R1.4) — they trade an interrupted build leaving a
+// corrupt file (not a partial one) for a large speedup, which is exactly why
+// stage 6 verify is mandatory. This is only for a staging file, never the
+// serving one; the serving file keeps WriterDSN's journal mode so a read-only
+// server open needs no write access.
+func WriterBulkDSN(path string) string {
+	return "file:" + (&url.URL{Path: path}).EscapedPath() +
+		"?_journal_mode=off&_synchronous=off&_busy_timeout=30000"
+}
+
+// OpenWriterBulk opens a staging path for a bulk loader, with the fast-load
+// pragmas applied per connection. It still refuses a file a server is serving
+// and holds the exclusive lock for the life of release.
+func OpenWriterBulk(path string) (db *sql.DB, release func(), err error) {
+	release, err = lockFile(path, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	db, err = sql.Open("sqlite", WriterBulkDSN(path))
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return db, release, nil
+}
+
 // CheckNotServed reports an error if a server holds path open. It does not
 // keep a lock: oscchain uses it before handing the file to a child loader
 // process, which takes its own exclusive lock.

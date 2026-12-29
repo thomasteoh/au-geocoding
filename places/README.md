@@ -1,6 +1,6 @@
 # auplaces
 
-Deterministic geocoding/resolution service for Australian places (Victoria dataset).
+Deterministic geocoding/resolution service for Australian places (all states and territories, or a subset).
 Serves addresses, POIs, locality boundaries and reverse geocoding from a read-only
 SQLite dataset. This is the self-host release (Step 4).
 
@@ -21,7 +21,7 @@ SQLite dataset. This is the self-host release (Step 4).
   geocode reliability) and `match_score`. The au-geocoding public API calls this
   in split mode. Versioned via `X-Augeo-Contract-Version`.
 - `GET /readyz` — per-dataset loaded state + dataset version, with the reason when
-  not ready (P8).
+  not ready (P8). It probes, it does not count: row counts are in the verify report.
 - `GET /healthz` — liveness only; stays green during load (P8).
 - `GET /metrics` — Prometheus text format (counters per endpoint/status, latency
   histogram, no query-derived labels — INV-1).
@@ -49,11 +49,13 @@ St" picks the row on level 2. It also builds `alias_locality` and
 existing dataset `go run ./cmd/loadreal -aliases-only -db ... -base ...`
 adds just those): an alias such as JOLIMONT (EAST MELBOURNE) or LITTLE
 LATROBE STREET (LITTLE LA TROBE STREET) is answered as the official name.
-Aliases that are official names themselves, or that name several places, are
-left out.
+Aliases that are official names in their own state, or that name several places
+there, are left out. The query's state (or its postcode's) decides what a name
+means: JOLIMONT is EAST MELBOURNE in VIC and a suburb of its own in WA.
 
 `go run ./cmd/loadpostcode -db ... -shp POA_2021_AUST_GDA2020.shp -dbf
-POA_2021_AUST_GDA2020.dbf` loads ABS Postal Areas: postcode answers stay at
+POA_2021_AUST_GDA2020.dbf` loads ABS Postal Areas (for a Victorian dataset add
+`-prefix 3 -state VIC`): postcode answers stay at
 the centre of the postcode's addresses unless that point falls outside the
 postal area, when the area's representative point (inside it) is used.
 PO-box-only postcodes (3001, 8001) have neither addresses nor an area;
@@ -86,6 +88,10 @@ go run ./cmd/gen -real -db /path/to/vic.db -corpus testdata/corpus_real.tsv -cap
 After adding a street or locality to the golden set, rebuild the fixture:
 `go run ./cmd/goldenfixture -db /path/to/vic.db`.
 
+`testdata/golden-national.tsv` is the set for a dataset covering every state;
+`smoke-real.sh` picks the right one, and `AUPLACES_GOLDEN=golden-national.tsv`
+selects it for the Go test.
+
 Full-dataset checks open the dataset read-only. A dataset built before
 `idx_addr_pid` was added to `buildaddr` needs
 `CREATE UNIQUE INDEX idx_addr_pid ON address(gnaf_pid)`, or every address query
@@ -93,6 +99,13 @@ scans the whole table. One built before `flat_number` and `lot_number` were
 added still serves street addresses, but cannot tell units or lots apart
 ("7/12 Collins St" is any row at 12 Collins St; "Lot 14 Old Sydney Rd" is any
 address on the street): rebuild `address` with `buildaddr`.
+
+## Refreshing POIs
+
+`scripts/refresh-pois.sh DATA_DIR BIN_DIR` copies the served dataset, applies the
+OSM daily diffs to the copy, verifies it and activates it. `loadoscdiff` takes its
+region from the states in the dataset: a POI edited outside the region is
+deleted, so do not pass a Victorian `-bbox` to a national dataset.
 
 ## Run (self-host)
 

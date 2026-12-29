@@ -20,9 +20,9 @@ import (
 	"ausystem/shared/contract"
 )
 
-// postcodeCentre answers postcode with one candidate per state.
-func postcodeCentre(ctx context.Context, db *sql.DB, postcode string) ([]contract.Candidate, error) {
-	cands, err := placeCentre(ctx, db, contract.PrecisionPostcode, `postcode = ?`, postcode)
+// postcodeCentre answers postcode with one candidate per state, want's first.
+func postcodeCentre(ctx context.Context, db *sql.DB, postcode, want string) ([]contract.Candidate, error) {
+	cands, err := placeCentre(ctx, db, contract.PrecisionPostcode, want, `postcode = ?`, postcode)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +52,7 @@ func postcodeCentre(ctx context.Context, db *sql.DB, postcode string) ([]contrac
 			Precision:          contract.PrecisionPostcode,
 			Point:              contract.Point{Lat: lat, Lon: lon},
 			Source:             "abs",
-			Text:               "VIC " + postcode,
+			Text:               placeText("", match.PostcodeState(postcode), postcode),
 			GeocodeReliability: reliabilityLocality,
 			MatchScore:         1,
 		}}, nil
@@ -61,7 +61,7 @@ func postcodeCentre(ctx context.Context, db *sql.DB, postcode string) ([]contrac
 	if !ok {
 		return nil, nil
 	}
-	locs, err := placeCentre(ctx, db, contract.PrecisionPostcode, `locality_name = ? AND state = ?`, e.Locality, e.State)
+	locs, err := placeCentre(ctx, db, contract.PrecisionPostcode, e.State, `locality_name = ? AND state = ?`, e.Locality, e.State)
 	if err != nil || len(locs) == 0 {
 		return nil, err
 	}

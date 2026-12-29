@@ -26,7 +26,9 @@ type FuzzySet struct {
 	streets    map[string]bool            // canonical street names (upper)
 	streetLocs map[string]map[string]bool // street -> set of localities it appears in
 	locStreets map[string][]string        // locality -> streets in it
-	aliases                               // G-NAF locality and street aliases (alias.go)
+
+	localityStates map[string]map[string]bool // official locality -> states it is in
+	aliases                                   // G-NAF locality and street aliases (alias.go)
 }
 
 // LoadFuzzySet builds the fuzzy set from the real address table.
@@ -38,19 +40,31 @@ func LoadFuzzySet(ctx context.Context, db *sql.DB) (*FuzzySet, error) {
 		streets:    map[string]bool{},
 		streetLocs: map[string]map[string]bool{},
 		locStreets: map[string][]string{},
+
+		localityStates: map[string]map[string]bool{},
 	}
-	rows, err := db.QueryContext(ctx, `SELECT locality_name, street_name FROM address`)
+	// DISTINCT in idx_addr_street's column order, so the index alone answers
+	// it and one row per street comes back rather than one per address.
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT street_name, state, locality_name FROM address`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var loc, st string
-		if err := rows.Scan(&loc, &st); err != nil {
+		var state sql.NullString
+		if err := rows.Scan(&st, &state, &loc); err != nil {
 			return nil, err
 		}
 		if loc != "" {
-			fs.localities[strings.ToUpper(loc)] = true
+			ul := strings.ToUpper(loc)
+			fs.localities[ul] = true
+			if fs.localityStates[ul] == nil {
+				fs.localityStates[ul] = map[string]bool{}
+			}
+			if state.String != "" {
+				fs.localityStates[ul][state.String] = true
+			}
 		}
 		if st != "" {
 			up := strings.ToUpper(st)

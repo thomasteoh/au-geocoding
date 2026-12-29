@@ -42,7 +42,7 @@ func TestLoadPostcodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	st, err := load(db, areas, "VIC")
+	st, err := load(db, areas, func(string) (string, error) { return "VIC", nil })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,8 +7,10 @@ package main
 import (
 	"context"
 	"crypto/subtle"
+	"database/sql"
 	"embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -35,7 +37,11 @@ var staticFS embed.FS
 // dataset against its verify report). drainDelay outlasts it, so an old pool
 // is closed only once no request can still be using it.
 const (
-	writeTimeout = 60 * time.Second
+	// writeTimeout bounds a whole response, activation included (it hashes the
+	// dataset against its verify report and warms the new pool's sets — a
+	// multi-GB national dataset needs well over a minute). drainDelay outlasts
+	// it, so an old pool is closed only once no request can still be using it.
+	writeTimeout = 600 * time.Second
 	drainDelay   = writeTimeout + 5*time.Second
 )
 
@@ -141,34 +147,34 @@ func main() {
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		// Step 3 readyz: report each dataset's loaded state (row counts) and
-		// the dataset version. A missing table => not ready. P8/R8.2: report
+		// Step 3 readyz: report whether each dataset is loaded and the dataset
+		// version. A missing table => not ready. It probes one row rather than
+		// counting: this runs on every health check, and counting 16M rows
+		// took a minute from a cold cache. Row counts are verify's job.
+		// P8/R8.2: report
 		// the loading state with a reason — the locality-set warmup runs in the
 		// background; until it completes we report not-ready (loading).
 		db := provider.Get()
 		type loaded struct {
-			name  string
-			count int64
-			ok    bool
+			name string
+			ok   bool
 		}
 		checks := []loaded{
-			{"address", 0, false},
-			{"poi", 0, false},
-			{"boundary", 0, false},
-			{"addr_rt", 0, false},
-			{"addr_trgm", 0, false},
+			{"address", false},
+			{"poi", false},
+			{"boundary", false},
+			{"addr_rt", false},
+			{"addr_trgm", false},
 		}
 		allOK := true
 		parts := []string{}
 		for i := range checks {
 			c := &checks[i]
-			if err := db.QueryRowContext(r.Context(), `SELECT count(*) FROM `+c.name).Scan(&c.count); err != nil {
-				c.ok = false
-				allOK = false
-			} else {
-				c.ok = true
-			}
-			parts = append(parts, fmt.Sprintf(`"%s":{"loaded":%v,"rows":%d}`, c.name, c.ok, c.count))
+			var one int
+			err := db.QueryRowContext(r.Context(), `SELECT 1 FROM `+c.name+` LIMIT 1`).Scan(&one)
+			c.ok = err == nil || errors.Is(err, sql.ErrNoRows) // an empty table is still loaded
+			allOK = allOK && c.ok
+			parts = append(parts, fmt.Sprintf(`"%s":{"loaded":%v}`, c.name, c.ok))
 		}
 		// The locality-set warmup gates readiness: until it completes, the
 		// normaliser can't classify locality tokens, so we're not ready.

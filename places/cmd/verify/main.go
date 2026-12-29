@@ -34,6 +34,7 @@ import (
 func main() {
 	dbPath := flag.String("db", "data/vic.db", "dataset to verify")
 	outPath := flag.String("out", "", "verify report output (default: <db>.verify.json)")
+	partial := flag.Bool("partial", false, "pass a dataset whose POIs or boundaries are not loaded yet (a build in progress, not one to serve)")
 	flag.Parse()
 
 	if *outPath == "" {
@@ -64,8 +65,13 @@ func main() {
 		// Check the table exists first.
 		var exists string
 		if err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, tbl).Scan(&exists); err != nil {
-			report.add("fts5_integrity_"+tbl, false, fmt.Sprintf("table absent: %v", err))
-			report.OK = false
+			// POIs come from a separate loader, so a build in progress has no
+			// poi_trgm yet; a dataset to serve must.
+			ok := *partial && tbl == "poi_trgm"
+			report.add("fts5_integrity_"+tbl, ok, fmt.Sprintf("absent (not loaded): %v", err))
+			if !ok {
+				report.OK = false
+			}
 			continue
 		}
 		// Invoke the integrity check. The FTS5 integrity-check validates the
@@ -80,24 +86,43 @@ func main() {
 	}
 
 	// 3. Row counts within tolerance of source published counts.
-	// Expected counts (Victoria AUG 2026): address ~4.18M, poi ~62.6k,
-	// boundary ~2.98k. The POI count is the OSM-diff pipeline DB's after the
-	// 2026-12-09 cleanup. The earlier 71.9k counted ~11k interstate and 0,0
-	// rows that daily diffs applied without a region filter had added; the
-	// served dataset has 61.4k after the same cleanup. We check the built tables are present and non-degenerate,
-	// and record actual counts; tolerance is a soft check (the source counts
-	// are the published G-NAF numbers, which the build may legitimately differ
-	// from by the locality filter).
-	counts := map[string]int64{
-		"address":  4184145,
-		"poi":      62594,
-		"boundary": 2979,
+	// Expected counts are state-aware (R1.2): a VIC-only build wants the VIC
+	// count; a full-AU build wants the national count. Derive the address want
+	// from the loaded STATE rows — the G-NAF address count scales with which
+	// states are present. POIs and boundaries come from separate loaders; their
+	// counts are known for Victoria and for the whole country (see layerWant).
+	states, err := loadedStates(db)
+	if err != nil {
+		log.Fatalf("derive states: %v", err)
+	}
+	addressWant := int64(0)
+	for _, st := range states {
+		addressWant += stateAddressWant[st]
+	}
+	// Fall back to the VIC count if no state could be derived (e.g. a legacy
+	// dataset that predates the STATE table carrying abbreviations).
+	if addressWant == 0 {
+		addressWant = 4184145
+	}
+	counts := map[string]int64{"address": addressWant}
+	for tbl, n := range layerWant(states) {
+		counts[tbl] = n
 	}
 	for tbl, want := range counts {
 		var n int64
 		if err := db.QueryRow(`SELECT count(*) FROM ` + tbl).Scan(&n); err != nil {
-			report.add("rowcount_"+tbl, false, fmt.Sprintf("table absent: %v", err))
-			report.OK = false
+			ok := *partial && tbl != "address"
+			report.add("rowcount_"+tbl, ok, fmt.Sprintf("table absent: %v", err))
+			if !ok {
+				report.OK = false
+			}
+			continue
+		}
+		if want == 0 { // no known count for this set of states
+			report.add("rowcount_"+tbl, n > 0, fmt.Sprintf("rows=%d (no expected count for %v)", n, states))
+			if n == 0 {
+				report.OK = false
+			}
 			continue
 		}
 		// Tolerance ±5% (the build may filter/merge; exact match is not required).
@@ -108,7 +133,6 @@ func main() {
 			report.OK = false
 		}
 	}
-
 	// Optional tables (aliases from buildaddr, postal areas from
 	// loadpostcode): the server answers without them (buildaddr leaves the
 	// alias tables empty when G-NAF's were not loaded), so their row counts
@@ -178,6 +202,63 @@ type checkResult struct {
 
 func (r *verifyReport) add(name string, pass bool, detail string) {
 	r.Checks = append(r.Checks, checkResult{Name: name, Pass: pass, Detail: detail})
+}
+
+// layerWant is the expected POI and boundary counts for a dataset covering
+// states: Victoria's (POIs as cleaned of out-of-region rows on 2026-12-09), the
+// country's (November 2026 build), or 0 for another subset, where any rows do.
+func layerWant(states []string) map[string]int64 {
+	switch {
+	case len(states) == 0, len(states) == 1 && states[0] == "VIC":
+		return map[string]int64{"poi": 62594, "boundary": 2979}
+	case len(states) == len(stateAddressWant):
+		return map[string]int64{"poi": 222016, "boundary": 15787}
+	}
+	return map[string]int64{"poi": 0, "boundary": 0}
+}
+
+// loadedStates returns the G-NAF state abbreviations present in the STATE
+// table, sorted. An empty result (legacy dataset, no STATE abbreviations)
+// falls back to the VIC-only want in the caller.
+func loadedStates(db *sql.DB) ([]string, error) {
+	rows, err := db.Query(`SELECT state_abbreviation FROM STATE ORDER BY state_abbreviation`)
+	if err != nil {
+		// The STATE table is always created by loadreal; its absence means the
+		// dataset predates state-aware builds. Report empty so the caller can
+		// fall back to the VIC count.
+		return nil, nil
+	}
+	defer rows.Close()
+	var states []string
+	for rows.Next() {
+		var st string
+		if err := rows.Scan(&st); err != nil {
+			return nil, err
+		}
+		states = append(states, st)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return states, nil
+}
+
+// stateAddressWant is the served G-NAF address count per state, used as the
+// ±5% tolerance want for rowcount_address. These are the served counts after
+// the locality/retired filter (measured from the Nov 2026 build), not the raw
+// published G-NAF counts. A state absent from the table contributes 0; the
+// caller sums only present states so a VIC-only or full-AU build gets the
+// right want.
+var stateAddressWant = map[string]int64{
+	"ACT": 252143,
+	"NSW": 4951388,
+	"NT":  114069,
+	"OT":  3857,
+	"QLD": 3328715,
+	"SA":  1167379,
+	"TAS": 356277,
+	"VIC": 4201193,
+	"WA":  1602598,
 }
 
 // smokeSet is the verify smoke: queries from testdata/golden.tsv whose

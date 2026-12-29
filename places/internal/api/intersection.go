@@ -29,13 +29,14 @@ const sameCornerM = 100
 
 // resolveIntersection answers a parsed intersection, or returns no
 // candidates (and no error) when the streets are not found or do not meet.
-func resolveIntersection(ctx context.Context, db *sql.DB, sets *matchSets, ix normalise.Intersection, limit int) (contract.ResolveResponse, error) {
+func resolveIntersection(ctx context.Context, db *sql.DB, sets *matchSets, ix normalise.Intersection, state string, limit int) (contract.ResolveResponse, error) {
 	type try struct {
-		a, b     string
-		locality string
-		score    float64
+		a, b            string
+		locality, state string
+		score           float64
 	}
 	var tries []try
+	ix.Locality = sets.fuzzy.CanonicalLocality(ix.Locality, state)
 	switch {
 	case ix.Locality != "":
 		if !sets.localities[ix.Locality] {
@@ -46,7 +47,10 @@ func resolveIntersection(ctx context.Context, db *sql.DB, sets *matchSets, ix no
 		if simA < nearStreetCoarse || simB < nearStreetCoarse {
 			return contract.ResolveResponse{}, nil
 		}
-		tries = append(tries, try{a, b, ix.Locality, simA * simB})
+		// Same-named localities in different states are different places.
+		for _, st := range sets.fuzzy.StatesOf(ix.Locality, state) {
+			tries = append(tries, try{a, b, ix.Locality, st, simA * simB})
+		}
 	default:
 		// No locality: every locality holding both names exactly, narrowed to
 		// the postcode when there is one.
@@ -55,8 +59,13 @@ func resolveIntersection(ctx context.Context, db *sql.DB, sets *matchSets, ix no
 			inB[l] = true
 		}
 		for _, l := range sets.fuzzy.LocalitiesOf(ix.A.Name) {
-			if inB[l] {
-				tries = append(tries, try{ix.A.Name, ix.B.Name, l, 1})
+			if !inB[l] {
+				continue
+			}
+			for _, st := range sets.fuzzy.StatesOf(l, state) {
+				if state == "" || st == state {
+					tries = append(tries, try{ix.A.Name, ix.B.Name, l, st, 1})
+				}
 			}
 		}
 		if len(tries) > maxInferLocalities {
@@ -75,7 +84,7 @@ func resolveIntersection(ctx context.Context, db *sql.DB, sets *matchSets, ix no
 	sc := match.NewStreetCache(db)
 	for _, t := range tries {
 		m, err := match.StreetsMeet(ctx, sc,
-			match.StreetRef{Name: t.a, Type: ix.A.Type}, match.StreetRef{Name: t.b, Type: ix.B.Type}, t.locality)
+			match.StreetRef{Name: t.a, Type: ix.A.Type}, match.StreetRef{Name: t.b, Type: ix.B.Type}, t.locality, t.state)
 		if err != nil {
 			return contract.ResolveResponse{}, err
 		}
@@ -112,6 +121,9 @@ func resolveIntersection(ctx context.Context, db *sql.DB, sets *matchSets, ix no
 		score := h.score
 		if len(hits) > 1 {
 			score *= 0.8 // the text fits more than one corner
+		}
+		if state != "" && h.state != state {
+			score *= otherStateScore
 		}
 		cands = append(cands, contract.Candidate{
 			ID:                 contract.CandidateID{Source: "gnaf", PID: "intersection:" + streets[0] + "|" + streets[1] + "|" + h.locality},

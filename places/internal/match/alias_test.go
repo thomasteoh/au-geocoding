@@ -73,7 +73,7 @@ func TestCanonicalTokens(t *testing.T) {
 		},
 	}
 	for _, c := range cases {
-		rel, score, _ := fs.CanonicalTokens(c.rel, c.score, c.fields)
+		rel, score, _ := fs.CanonicalTokens(c.rel, c.score, c.fields, "")
 		if !reflect.DeepEqual(rel, c.wantRel) || !reflect.DeepEqual(score, c.wantScore) {
 			t.Errorf("CanonicalTokens(%v) = %v %v; want %v %v", c.score, rel, score, c.wantRel, c.wantScore)
 		}
@@ -92,7 +92,7 @@ func TestLoadFuzzySetWithoutAliases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel, score, _ := fs.CanonicalTokens([]string{"X"}, []string{"X"}, []string{"locality_name"})
+	rel, score, _ := fs.CanonicalTokens([]string{"X"}, []string{"X"}, []string{"locality_name"}, "")
 	if rel[0] != "X" || score[0] != "X" {
 		t.Error("tokens changed with no aliases")
 	}

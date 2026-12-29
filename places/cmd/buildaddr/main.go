@@ -165,7 +165,7 @@ func build(db *sql.Tx, version string) {
 		`CREATE INDEX IF NOT EXISTS idx_addr_locality ON address(locality_name)`,
 		`CREATE INDEX IF NOT EXISTS idx_addr_state     ON address(state)`,
 		`CREATE INDEX IF NOT EXISTS idx_addr_postcode ON address(postcode)`,
-		`CREATE INDEX IF NOT EXISTS idx_addr_street    ON address(street_name)`,
+		`CREATE INDEX IF NOT EXISTS idx_addr_street    ON address(street_name, state, locality_name, street_type, postcode, latitude, longitude)`,
 	} {
 		if _, err := db.Exec(s); err != nil {
 			log.Fatalf("index: %v", err)

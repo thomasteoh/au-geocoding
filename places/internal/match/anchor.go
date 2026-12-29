@@ -56,7 +56,7 @@ func ResolveAnchor(ctx context.Context, db *sql.DB, fragment string, locality st
 	// 2. Two-street intersection pattern ("A AND B ROAD" — the type suffix
 	// applies to both; AND optional; suffix optional; corner-of/CNR stripped).
 	if streets, ok := parseTwoStreet(ctx, db, frag); ok {
-		if x, err := ResolveIntersection(ctx, db, streets[0], streets[1]); err == nil && x != nil {
+		if x, err := ResolveCorner(ctx, db, streets[0], streets[1]); err == nil && x != nil {
 			return &Anchor{Lat: x.Lat, Lon: x.Lon, Kind: "intersection"}, nil
 		}
 		// Fall through to locality/street resolution if the crossing doesn't
@@ -174,9 +174,9 @@ func isStreet(ctx context.Context, db *sql.DB, name string) bool {
 	}
 	var n int
 	err := db.QueryRowContext(ctx,
-		`SELECT count(*) FROM address WHERE street_name = ?`,
+		`SELECT 1 FROM address WHERE street_name = ? LIMIT 1`,
 		name).Scan(&n)
-	return err == nil && n > 0
+	return err == nil
 }
 
 // stripStreetType removes a trailing street-type suffix (" ROAD", " RD", ...).

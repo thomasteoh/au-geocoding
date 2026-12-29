@@ -29,10 +29,14 @@ const (
 	reliabilityLocality = 1
 )
 
+// otherStateScore marks down a place outside the state the query asks for:
+// "Richmond NSW" still lists Richmond VIC, but never as an equal answer.
+const otherStateScore = 0.5
+
 // resolveCoarse answers an address request that has no street number and
 // street, or no street at all. It returns errNoCandidates when the text is not
-// clearly a street, locality or postcode.
-func resolveCoarse(ctx context.Context, db *sql.DB, sets *matchSets, q match.Query, limit int) (contract.ResolveResponse, error) {
+// clearly a street, locality or postcode. Places in state come first.
+func resolveCoarse(ctx context.Context, db *sql.DB, sets *matchSets, q match.Query, state string, limit int) (contract.ResolveResponse, error) {
 	if hasUntagged(q) {
 		return contract.ResolveResponse{}, &resolveError{errNoCandidates}
 	}
@@ -47,11 +51,11 @@ func resolveCoarse(ctx context.Context, db *sql.DB, sets *matchSets, q match.Que
 		if countField(q, "street_name") != 1 || locality == "" {
 			break
 		}
-		cands, err = streetLevel(ctx, db, sets, street, q.Field("street_type"), locality)
+		cands, err = streetLevel(ctx, db, sets, street, q.Field("street_type"), locality, state)
 	case locality != "":
-		cands, err = localityLevel(ctx, db, locality, postcode)
+		cands, err = localityLevel(ctx, db, locality, postcode, state)
 	case postcode != "":
-		cands, err = postcodeLevel(ctx, db, postcode)
+		cands, err = postcodeLevel(ctx, db, postcode, state)
 	}
 	if err != nil {
 		return contract.ResolveResponse{}, err
@@ -77,18 +81,18 @@ func resolveCoarse(ctx context.Context, db *sql.DB, sets *matchSets, q match.Que
 // because PO box postcodes (3001, 8001) often hold no street address at all;
 // a postcode that does not match the locality is ignored, as in
 // localityLevel. Other words are ignored too: a postal box has no street.
-func resolvePostal(ctx context.Context, db *sql.DB, sets *matchSets, q match.Query, box string, limit int) (contract.ResolveResponse, error) {
+func resolvePostal(ctx context.Context, db *sql.DB, sets *matchSets, q match.Query, box, state string, limit int) (contract.ResolveResponse, error) {
 	locality, postcode := q.Field("locality_name"), q.Field("postcode")
 	var cands []contract.Candidate
 	var err error
 	switch {
 	case sets.localities[locality]:
-		cands, err = localityLevel(ctx, db, locality, postcode)
+		cands, err = localityLevel(ctx, db, locality, postcode, state)
 	case poboxLocality(sets, postcode) != "":
 		// A PO box postcode (3001): the locality it is delivered at.
-		cands, err = localityLevel(ctx, db, poboxLocality(sets, postcode), "")
+		cands, err = localityLevel(ctx, db, poboxLocality(sets, postcode), "", match.PostcodeState(postcode))
 	case postcode != "":
-		cands, err = postcodeLevel(ctx, db, postcode)
+		cands, err = postcodeLevel(ctx, db, postcode, state)
 	}
 	if err != nil {
 		return contract.ResolveResponse{}, err
@@ -111,8 +115,8 @@ func resolvePostal(ctx context.Context, db *sql.DB, sets *matchSets, q match.Que
 
 // streetLevel returns the centre of the named street in locality, one
 // candidate per street type ("COLLINS STREET" and "COLLINS WAY" are different
-// streets), the asked-for type first.
-func streetLevel(ctx context.Context, db *sql.DB, sets *matchSets, street, streetType, locality string) ([]contract.Candidate, error) {
+// streets), those in state first, then the asked-for type.
+func streetLevel(ctx context.Context, db *sql.DB, sets *matchSets, street, streetType, locality, state string) ([]contract.Candidate, error) {
 	name, sim := sets.fuzzy.NearestStreetIn(street, locality)
 	if name == "" || sim < nearStreetCoarse {
 		return nil, nil
@@ -121,22 +125,25 @@ func streetLevel(ctx context.Context, db *sql.DB, sets *matchSets, street, stree
 		SELECT street_type, state, MIN(postcode), AVG(latitude), AVG(longitude)
 		FROM address WHERE street_name = ? AND locality_name = ?
 		GROUP BY street_type, state
-		ORDER BY COALESCE(street_type, '') = ? DESC, COUNT(*) DESC`,
-		name, locality, streetType)
+		ORDER BY state = ? DESC, COALESCE(street_type, '') = ? DESC, COUNT(*) DESC`,
+		name, locality, state, streetType)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []contract.Candidate
 	for rows.Next() {
-		var typ, state, pc sql.NullString
+		var typ, st, pc sql.NullString
 		var lat, lon float64
-		if err := rows.Scan(&typ, &state, &pc, &lat, &lon); err != nil {
+		if err := rows.Scan(&typ, &st, &pc, &lat, &lon); err != nil {
 			return nil, err
 		}
 		score := sim
 		if streetType != "" && typ.String != streetType {
 			score *= 0.9
+		}
+		if state != "" && st.String != state {
+			score *= otherStateScore
 		}
 		full := strings.TrimSpace(name + " " + typ.String)
 		out = append(out, contract.Candidate{
@@ -145,7 +152,7 @@ func streetLevel(ctx context.Context, db *sql.DB, sets *matchSets, street, stree
 			Precision:          contract.PrecisionStreet,
 			Point:              contract.Point{Lat: lat, Lon: lon},
 			Source:             "gnaf",
-			Text:               full + ", " + placeText(locality, state.String, pc.String),
+			Text:               full + ", " + placeText(locality, st.String, pc.String),
 			GeocodeReliability: reliabilityStreet,
 			MatchScore:         score,
 		})
@@ -155,27 +162,29 @@ func streetLevel(ctx context.Context, db *sql.DB, sets *matchSets, street, stree
 
 // localityLevel returns the centre of a locality's addresses. A postcode that
 // does not match the locality is ignored rather than failing the lookup.
-func localityLevel(ctx context.Context, db *sql.DB, locality, postcode string) ([]contract.Candidate, error) {
+// Same-named localities in state come first.
+func localityLevel(ctx context.Context, db *sql.DB, locality, postcode, state string) ([]contract.Candidate, error) {
 	if postcode != "" {
-		out, err := placeCentre(ctx, db, contract.PrecisionLocality,
+		out, err := placeCentre(ctx, db, contract.PrecisionLocality, state,
 			`locality_name = ? AND postcode = ?`, locality, postcode)
 		if err != nil || len(out) > 0 {
 			return out, err
 		}
 	}
-	return placeCentre(ctx, db, contract.PrecisionLocality, `locality_name = ?`, locality)
+	return placeCentre(ctx, db, contract.PrecisionLocality, state, `locality_name = ?`, locality)
 }
 
 // postcodeLevel returns the centre of a postcode (see postcodeCentre).
-func postcodeLevel(ctx context.Context, db *sql.DB, postcode string) ([]contract.Candidate, error) {
-	return postcodeCentre(ctx, db, postcode)
+func postcodeLevel(ctx context.Context, db *sql.DB, postcode, state string) ([]contract.Candidate, error) {
+	return postcodeCentre(ctx, db, postcode, state)
 }
 
 // placeCentre averages the address points matching where. Localities are
 // grouped by name and state (one candidate per same-named locality); a postcode
 // gives one candidate. The text names the postcode only when it is the only
-// one, since many localities span several.
-func placeCentre(ctx context.Context, db *sql.DB, p contract.Precision, where string, args ...any) ([]contract.Candidate, error) {
+// one, since many localities span several. Places in want ("" for any state)
+// come first, then the ones with most addresses.
+func placeCentre(ctx context.Context, db *sql.DB, p contract.Precision, want, where string, args ...any) ([]contract.Candidate, error) {
 	group := `locality_name, state`
 	if p == contract.PrecisionPostcode {
 		group = `postcode, state`
@@ -184,7 +193,7 @@ func placeCentre(ctx context.Context, db *sql.DB, p contract.Precision, where st
 		SELECT `+group+`, COUNT(DISTINCT postcode), MIN(postcode), COUNT(DISTINCT locality_name),
 		       AVG(latitude), AVG(longitude)
 		FROM address WHERE `+where+`
-		GROUP BY `+group+` ORDER BY COUNT(*) DESC`, args...)
+		GROUP BY `+group+` ORDER BY state = ? DESC, COUNT(*) DESC`, append(args, want)...)
 	if err != nil {
 		return nil, err
 	}
@@ -204,6 +213,9 @@ func placeCentre(ctx context.Context, db *sql.DB, p contract.Precision, where st
 			Source:             "gnaf",
 			GeocodeReliability: reliabilityLocality,
 			MatchScore:         1,
+		}
+		if want != "" && state.String != want {
+			c.MatchScore = otherStateScore
 		}
 		if p == contract.PrecisionPostcode {
 			c.ID = contract.CandidateID{Source: "gnaf", PID: "postcode:" + key.String}

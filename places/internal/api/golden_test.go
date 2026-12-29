@@ -22,7 +22,8 @@ import (
 // free-text path, and /resolve fed the tokens the geocoder's normaliser
 // produces (the production path). By default it runs against
 // testdata/golden_fixture.tsv.gz, a few thousand real rows around the golden
-// addresses; AUPLACES_GOLDEN_DB names a full dataset instead, opened read-only.
+// addresses; AUPLACES_GOLDEN_DB names a full dataset instead, opened read-only,
+// and AUPLACES_GOLDEN another golden file (golden-national.tsv).
 func TestGolden(t *testing.T) {
 	var db *sql.DB
 	if path := os.Getenv("AUPLACES_GOLDEN_DB"); path != "" {
@@ -36,7 +37,11 @@ func TestGolden(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	cases := loadGolden(t, "../../testdata/golden.tsv")
+	golden := "golden.tsv"
+	if name := os.Getenv("AUPLACES_GOLDEN"); name != "" {
+		golden = name
+	}
+	cases := loadGolden(t, "../../testdata/"+golden)
 	var searchOK, searchN, resolveOK int
 	for _, c := range cases {
 		coarse := c.want == "(none)" || c.want == "(out_of_scope)" || strings.Contains(c.want, ":")
