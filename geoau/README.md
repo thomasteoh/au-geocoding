@@ -15,4 +15,4 @@ target/release/geoau serve
 
 Then open http://127.0.0.1:8080. Setup, keys and monitoring are in `site/docs/running.md`.
 
-After changing how matching works, run `geoau check --sample 10000` and `geoau check --golden FILE` and compare with `docs/design.md`.
+After changing how matching works, run `geoau check --contract 3000`, `geoau check --golden tests/unsure.tsv`, `geoau check --sample 10000` and `geoau check --golden FILE` and compare with `docs/design.md`.

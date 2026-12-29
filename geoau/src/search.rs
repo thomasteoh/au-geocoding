@@ -3,7 +3,7 @@
 //! needs the fewest corrections wins. Lookups take microseconds, so this is cheap.
 use crate::{
     file::*,
-    places::{Places, words},
+    places::{Places, plain, words},
     reverse::{M_PER_UNIT, Near},
     text::*,
 };
@@ -35,8 +35,15 @@ struct Head {
     last: u32,
     last_sfx: String,
     po_box: bool,
-    dir: bool,
     pc: Option<u16>,
+    /// REAR, BASEMENT and the like.
+    spot: Vec<String>,
+    /// "36 1/2"
+    half: bool,
+    /// Words before the number that were passed over.
+    skipped: Vec<String>,
+    /// Part of the text could not be read as typed, and why.
+    unread: Option<(Confidence, String)>,
 }
 impl Head {
     fn numbered(&self) -> bool {
@@ -72,6 +79,23 @@ pub struct Match {
     pub state: Option<M>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub postcode: Option<M>,
+    /// North, south and so on, after the street type.
+    #[serde(skip)]
+    pub dir: Option<M>,
+    /// Differences between the query and the answer that no field above shows, and the best confidence they allow.
+    #[serde(skip)]
+    pub why: Vec<String>,
+    #[serde(skip)]
+    pub cap: Option<Confidence>,
+}
+impl Match {
+    /// Every difference goes through here, so none can be left out of the notes or the confidence.
+    fn differs(&mut self, cap: Confidence, why: String) {
+        self.why.push(why);
+        if self.cap.is_none_or(|c| c < cap) {
+            self.cap = Some(cap);
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum At {
@@ -122,6 +146,11 @@ pub enum Confidence {
     High,
     Medium,
     Low,
+}
+impl Confidence {
+    pub fn worst(self, o: Self) -> Self {
+        if self > o { self } else { o }
+    }
 }
 #[derive(Serialize, Clone, Debug)]
 pub struct Place {
@@ -307,7 +336,12 @@ fn head(t: &[String], mut i: usize) -> (Head, usize) {
         if h.num > 0 {
             break;
         }
-        if w == "LOT" && nx.is_some_and(|x| x.bytes().any(|b| b.is_ascii_digit())) {
+        if w == "LOT"
+            && nx.is_some_and(|x| {
+                x.bytes().any(|b| b.is_ascii_digit())
+                    || t.len() > i + 2 && (x == "CP" || x.len() == 1 && x.as_bytes()[0].is_ascii_alphabetic())
+            })
+        {
             h.lot = nx.unwrap().clone();
             i += 2;
             continue;
@@ -359,6 +393,7 @@ fn head(t: &[String], mut i: usize) -> (Head, usize) {
         if WHERE_WORDS.contains(&w) {
             let k = i + 1 + nx.is_some_and(|x| x == "FLOOR" || x == "OF") as usize;
             if opens(t, k) || t.get(k).is_some_and(|x| x == "," || x == "/") && opens(t, k + 1) {
+                h.spot.push(if w == "GF" { "GROUND".into() } else { w.into() });
                 i = k;
                 continue;
             }
@@ -374,6 +409,12 @@ fn head(t: &[String], mut i: usize) -> (Head, usize) {
             continue;
         }
         let Some((n, s)) = number(w) else { break };
+        // "36 1/2 Collins St"
+        if t.len() > i + 4 && t[i + 1] == "1" && t[i + 2] == "/" && t[i + 3] == "2" && number(&t[i + 4]).is_none() {
+            (h.num, h.sfx, h.half) = (n, s, true);
+            i += 4;
+            break;
+        }
         // "3 15 Smith St" is unit 3 at 15.
         if has_num(nx) && h.unit.is_empty() && t.len() > i + 2 {
             h.unit = w.into();
@@ -522,6 +563,13 @@ impl Engine {
                         add(self.loc_keys(*i), if t.len() < 6 { 14.0 } else { 9.0 }, Some(M::Corrected));
                     }
                 }
+                // "North Fitzroy" is Fitzroy North, and "Melton West" could be typed "West Melton".
+                if len == 2
+                    && find(&t).is_empty()
+                    && let Some(x) = direction(&w[end - 2])
+                {
+                    add(find(&format!("{} {x}", w[end - 1])), 0.5, Some(M::Alias));
+                }
             }
         }
         if o.is_empty() || o.iter().all(|h| h.pen > 9.5) {
@@ -617,12 +665,14 @@ impl Engine {
             None => {}
         }
         let have = self.d.suffixes.get(k.suffix as u32);
-        p + match h.sfx {
-            Some(s) if s == have => 0.0,
-            Some(_) => 7.0,
-            None if have.is_empty() => 0.0,
-            None => 5.0,
-        }
+        let (q, how) = match h.sfx {
+            Some(s) if s == have => (0.0, Some(M::Exact)),
+            Some(_) => (7.0, Some(M::Conflict)),
+            None if have.is_empty() => (0.0, None),
+            None => (5.0, Some(M::Inferred)),
+        };
+        m.dir = how;
+        p + q
     }
 
     /// Finds the best house on a street. Returns None when the number is not there.
@@ -630,11 +680,15 @@ impl Engine {
         let a = self.d.houses(s);
         let base = self.d.streets[s as usize].first;
         if h.num == 0 {
+            // A lot with no street number is the likelier one to be asked for by its lot.
+            let fit =
+                |x: &Addr| (x.num > 0) as u8 as f32 + 0.6 * x.retired() as u8 as f32 + 0.2 * (x.flags & (ALIAS | UNIT) > 0) as u8 as f32;
             return a
                 .iter()
-                .take_while(|x| x.num == 0)
-                .position(|x| self.ext(x).g(7) == h.lot)
-                .map(|i| (At::Addr(base + i as u32), 0.0, M::Exact, None));
+                .enumerate()
+                .filter(|(_, x)| x.ext > 0 && self.ext(x).g(7) == h.lot)
+                .min_by(|x, y| fit(x.1).total_cmp(&fit(y.1)))
+                .map(|(i, x)| (At::Addr(base + i as u32), fit(x), M::Exact, None));
         }
         let score = |x: &Addr| -> (f32, Option<M>, bool) {
             let e = self.ext(x);
@@ -709,7 +763,7 @@ impl Engine {
         // 12 is part of 10-14; 11 more likely belongs to the other side of the road.
         for (i, x) in a[..lo].iter().enumerate().filter(|(_, x)| x.last >= h.num) {
             let (p, um, b) = score(x);
-            let p = p + if (h.num - x.num).is_multiple_of(2) { 2.0 } else { 9.0 } + (x.last - x.num) as f32 * 0.01;
+            let p = p + if (h.num - x.num).is_multiple_of(2) { 2.0 } else { 14.0 } + (x.last - x.num) as f32 * 0.01;
             if best.as_ref().is_none_or(|y| p < y.1) {
                 best = Some((if b { At::Building(base + i as u32) } else { At::Addr(base + i as u32) }, p, M::InRange, um));
             }
@@ -726,6 +780,65 @@ impl Engine {
                 .filter(|b| b.3 == Some(M::Exact));
         }
         best
+    }
+
+    /// Records what was asked for and is not so at house `i`. `house` picks the closest fit, not always a true one.
+    fn differences(&self, i: u32, h: &Head, how: M, m: &mut Match) {
+        use Confidence::*;
+        let x = &self.d.addrs[i as usize];
+        let e = self.ext(x);
+        if h.num == 0 {
+            // Lots are numbered within a plan, so one street can have several with the same number.
+            let mut v: Vec<(u32, u32)> = vec![];
+            for y in self.d.houses(self.d.street_of(i)) {
+                if !y.retired() && y.ext > 0 && !v.contains(&(y.num, y.last)) && self.ext(y).g(7) == h.lot {
+                    v.push((y.num, y.last));
+                }
+            }
+            if v.len() > 1 {
+                m.differs(Medium, format!("{} addresses on this street are lot {}", v.len(), h.lot));
+            } else if x.num > 0 {
+                m.differs(High, format!("Lot {} is number {}{}", h.lot, x.num, e.g(1)));
+            }
+            return;
+        }
+        let asked = if h.last > 0 { format!("{}{}-{}{}", h.num, h.sfx, h.last, h.last_sfx) } else { format!("{}{}", h.num, h.sfx) };
+        let mut have = format!("{}{}", x.num, e.g(1));
+        if x.last > 0 {
+            have.push_str(&format!("-{}{}", x.last, e.g(2)));
+        }
+        if how == M::InRange {
+            if !(h.num - x.num).is_multiple_of(2) {
+                m.differs(Medium, format!("{} may be on the other side of the street", h.num));
+            }
+            if !h.sfx.is_empty() || h.last > x.last {
+                m.differs(Medium, format!("Number {asked} was not found"));
+            }
+        } else if x.num != h.num {
+            // "3-15 Smith St", read as unit 3 at 15
+            m.differs(High, format!("Read as unit {} at {have}", h.num));
+        } else if h.sfx != e.g(1) {
+            m.number = Some(M::Conflict);
+            m.differs(Medium, format!("Number {asked} was not found; the closest is {have}"));
+        } else if h.last > 0 && (h.last != x.last || h.last_sfx != e.g(2)) {
+            m.number = Some(M::Conflict);
+            let near = h.last.abs_diff(x.last.max(x.num)) <= 10;
+            m.differs(if near { High } else { Medium }, format!("Number {asked} was not found; the closest is {have}"));
+        }
+        if h.half {
+            m.number = Some(M::Conflict);
+            m.differs(Medium, format!("Number {} 1/2 was not found; the closest is {have}", h.num));
+        }
+        if h.level > 0 && x.level as u32 != h.level {
+            m.differs(High, format!("Level {} was not found", h.level));
+        }
+        if !h.lot.is_empty() && e.g(7) != h.lot {
+            m.differs(High, format!("Lot {} was not found", h.lot));
+        }
+        let floor = self.d.ltypes.get(x.ltype as u32);
+        for w in h.spot.iter().filter(|w| !floor.contains(w.as_str())) {
+            m.differs(High, format!("Ignored: {}", title(w)));
+        }
     }
 
     fn read(&self, w: &[String], h: &Head, st: Option<u8>, pc: Option<u16>, base: f32, out: &mut Vec<Cand>) {
@@ -945,10 +1058,21 @@ impl Engine {
         found.sort_by(|a, b| a.1.total_cmp(&b.1));
         for (k, p, mut m, extra) in found.into_iter().take(3000) {
             let c = if !h.numbered() {
-                Cand { at: At::Street(k.street), street: k.street, pen: p + if h.po_box { 40.0 } else { 0.0 }, m, extra }
+                {
+                    // "Jerrara Falls" is the falls, not Jerrara Falls Trail, unless someone says trail.
+                    let none = match (d.houses(k.street).is_empty(), m.street_type) {
+                        (false, _) => 0.0,
+                        (_, None | Some(M::Exact)) => 1.0,
+                        _ => 9.0,
+                    };
+                    Cand { at: At::Street(k.street), street: k.street, pen: p + none + if h.po_box { 40.0 } else { 0.0 }, m, extra }
+                }
             } else if let Some((at, hp, nm, um)) = self.house(k.street, h, pc) {
                 m.number = Some(nm);
                 m.unit = um;
+                if let At::Addr(i) | At::Building(i) = at {
+                    self.differences(i, h, nm, &mut m);
+                }
                 Cand { at, street: k.street, pen: p + hp, m, extra }
             } else {
                 m.number = Some(M::NotFound);
@@ -1016,12 +1140,38 @@ impl Engine {
         }) {
             pen = pen.min(6.0);
         }
-        self.landmarks(q, limit, pen).unwrap_or(a)
+        let Some(mut x) = self.landmarks(q, limit, pen) else { return a };
+        // "12 A'Beckett St" is a house, and "Building 12" is not it. "7 Eleven, Smith St" is a shop.
+        let h = head(&t, 0).0;
+        if h.num > 0 && t.iter().any(|w| self.abbr.contains_key(w.as_str())) {
+            let n = h.num.to_string();
+            x.results.retain(|p| p.name.as_ref().is_some_and(|s| tokens(s, false).first().is_some_and(|w| w.starts_with(&n))));
+            if x.results.is_empty() {
+                return a;
+            }
+        }
+        x
     }
     /// The answer, and the penalty of the best result: 0 is a perfect fit.
     pub fn addresses(&self, q: &str, limit: usize) -> (Answer, f32) {
-        let mut t = tokens(q, true);
+        let q = plain(q);
+        let mut t = tokens(&q, true);
         t.truncate(40);
+        // "36COLLINS ST"
+        for i in 0..t.len() {
+            let k = t[i].bytes().take_while(u8::is_ascii_digit).count();
+            if (1..=5).contains(&k)
+                && t[i].len() > k + 2
+                && t[i].len() < 30
+                && t.len() > 1
+                && t[i][k..].bytes().all(|b| b.is_ascii_uppercase())
+            {
+                let w = t[i].split_off(k);
+                t.insert(i + 1, w);
+                break;
+            }
+        }
+        let unread = misread(&q);
         while t.last().is_some_and(|x| x.len() == 1 && !x.as_bytes()[0].is_ascii_alphanumeric()) {
             t.pop();
         }
@@ -1031,7 +1181,9 @@ impl Engine {
         if t.len() == 1
             && let Some(a) = self.by_id(&t[0]).or_else(|| self.by_id(&q.trim().to_ascii_uppercase()))
         {
-            return (Answer { status: Status::Ok, results: vec![Place { confidence: Some(Confidence::Exact), ..self.address(a) }] }, 0.0);
+            let p = self.address(a);
+            let k = if p.retired { Confidence::Medium } else { Confidence::Exact };
+            return (Answer { status: Status::Ok, results: vec![Place { confidence: Some(k), ..p }] }, 0.0);
         }
         let mut x = self.corners(&t, false);
         if !x.is_empty() {
@@ -1049,7 +1201,8 @@ impl Engine {
             let (h, i) = if lone_pc { (Head::default(), 0) } else { head(&t, from) };
             let w: Vec<String> = t[i..].iter().filter(|x| !matches!(x.as_str(), "," | "/" | "-")).cloned().collect();
             let mut h = h;
-            h.dir = w.iter().any(|x| direction(x).is_some());
+            h.unread.clone_from(&unread);
+            h.skipped = t[..from].iter().filter(|x| !matches!(x.as_str(), "," | "/" | "-")).cloned().collect();
             for (w, st, pc) in tails(w, h.numbered()) {
                 h.pc = h.pc.or(pc);
                 self.read(&w, &h, st, pc, base, c);
@@ -1089,6 +1242,28 @@ impl Engine {
             }
         };
         c.sort_by(|a, b| a.pen.total_cmp(&b.pen).then_with(|| size(b).cmp(&size(a))));
+        // "12 King St Perth" is in Tasmania, because the King St in the big Perth has no 12.
+        if let Some(f) = c.first()
+            && matches!(f.at, At::Addr(_) | At::Building(_))
+            && f.m.state.is_none()
+            && f.m.postcode.is_none()
+            && f.m.suburb == Some(M::Exact)
+        {
+            let loc = |x: &Cand| &d.locs[d.streets[x.street as usize].loc as usize];
+            let bigger = c.iter().find(|y| {
+                matches!(y.at, At::Street(_))
+                    && y.m.number == Some(M::NotFound)
+                    && matches!(y.m.street, Some(M::Exact | M::Alias))
+                    && y.m.suburb == Some(M::Exact)
+                    && y.m.street_type != Some(M::Conflict)
+                    && loc(y).name == loc(f).name
+                    && size(y) > 3 * size(f)
+            });
+            if let Some(y) = bigger {
+                let why = format!("{} has no number {}", self.street(y.street).address, h.num);
+                c[0].m.differs(Confidence::Medium, why);
+            }
+        }
         let mut seen: Vec<At> = vec![];
         let mut o: Vec<Cand> = vec![];
         let floor = c.first().map_or(0.0, |x| x.pen);
@@ -1137,7 +1312,20 @@ impl Engine {
                 if p.former_id.is_some() && k == Confidence::Exact {
                     k = Confidence::High;
                 }
-                p.confidence = Some(k);
+                let mut c = x.m.cap.unwrap_or(Confidence::Exact);
+                if !x.extra.is_empty() {
+                    c = if self.elsewhere(x) { Confidence::Medium } else { c.worst(Confidence::High) };
+                }
+                if let Some((u, _)) = &h.unread {
+                    c = c.worst(*u);
+                }
+                if h.numbered() && self.unused(&p, h).is_some() {
+                    c = c.worst(Confidence::High);
+                }
+                if !h.numbered() && (!h.unit.is_empty() || h.level > 0) || x.m.dir == Some(M::Conflict) {
+                    c = c.worst(Confidence::Medium);
+                }
+                p.confidence = Some(k.worst(c));
                 p
             })
             .collect();
@@ -1149,6 +1337,24 @@ impl Engine {
             new
         });
         (Answer { status: if ambiguous { Status::Ambiguous } else { Status::Ok }, results }, first.pen)
+    }
+
+    /// Whether the ignored words name a suburb nowhere near the answer, as in "36 Collins St Melbourne Perth".
+    fn elsewhere(&self, x: &Cand) -> bool {
+        let d = &self.d;
+        let at = match x.at {
+            At::Loc(l) => l,
+            At::Pc(_) => return false,
+            _ => d.streets[x.street as usize].loc,
+        };
+        let k = d.loc_names.find(&x.extra.join(" ")).map_or(&[][..], |i| self.loc_keys(i));
+        !k.is_empty() && k.iter().all(|k| self.km(k.loc, at) > 60.0)
+    }
+    /// The words before the number, unless they are the building's name.
+    fn unused(&self, p: &Place, h: &Head) -> Option<String> {
+        let b = norm(&p.parts.building);
+        let w = h.skipped.join(" ");
+        (!w.is_empty() && !(b.contains(&w) || !b.is_empty() && w.contains(&b))).then_some(w)
     }
 
     fn place(&self, c: &Cand, h: &Head) -> Place {
@@ -1215,6 +1421,9 @@ impl Engine {
                 notes.push(format!("No lot {} on {}", h.lot, p.address));
             }
         }
+        if m.number.is_none() && matches!(c.at, At::Street(_)) && d.houses(c.street).is_empty() {
+            notes.push("No addresses are recorded on this street".into());
+        }
         if m.number == Some(M::InRange) {
             notes.push(format!("{} is part of {}", h.num, p.parts.number));
         }
@@ -1234,8 +1443,10 @@ impl Engine {
         }
         if matches!(c.at, At::Addr(_) | At::Building(_) | At::Street(_)) && c.m.street.is_some() {
             let x = d.suffixes.get(d.streets[c.street as usize].suffix as u32);
-            if !x.is_empty() && !h.dir {
-                notes.push(format!("Full street name is {}", p.parts.street));
+            match m.dir {
+                Some(M::Conflict) => notes.push(format!("Street direction differs: {}", p.parts.street)),
+                Some(M::Inferred) if !x.is_empty() => notes.push(format!("Full street name is {}", p.parts.street)),
+                _ => {}
             }
         }
         if m.street_type == Some(M::Conflict) {
@@ -1253,6 +1464,17 @@ impl Engine {
         }
         if m.state == Some(M::Conflict) {
             notes.push(format!("State should be {}", p.parts.state));
+        }
+        notes.extend(m.why.iter().cloned());
+        if let Some(w) = self.unused(&p, h).filter(|_| h.numbered()) {
+            notes.push(format!("Ignored: {}", title(&w)));
+        }
+        if !h.numbered() && (!h.unit.is_empty() || h.level > 0) {
+            let what = if h.unit.is_empty() { format!("Level {}", h.level) } else { format!("Unit {}", h.unit) };
+            notes.push(format!("{what} was given without a street number"));
+        }
+        if let Some((_, w)) = &h.unread {
+            notes.push(w.clone());
         }
         p.matched = Some(m.clone());
         p.notes = notes;
@@ -1308,7 +1530,7 @@ impl Engine {
             o.push_str(&p.level);
             o.push_str(", ");
         }
-        if !p.lot.is_empty() {
+        if !p.lot.is_empty() && p.number.is_empty() {
             o.push_str(&format!("Lot {} ", p.lot));
         }
         for x in [&p.number, &p.street] {
@@ -1571,7 +1793,29 @@ impl Engine {
         if t[i..].iter().any(|w| number(w).is_some_and(|n| n.0 < 200)) {
             return vec![];
         }
-        self.corners_anywhere(&clean(&t[i..k]), &clean(&t[k + 1..]), wide)
+        let (a, b) = (clean(&t[i..k]), clean(&t[k + 1..]));
+        let o = self.corners_anywhere(&a, &b, wide);
+        if !o.is_empty() {
+            return o;
+        }
+        // They may cross just outside the suburb that was given.
+        for (w, st, pc) in tails(b, false) {
+            for l in self.suburbs(&w).into_iter().filter(|l| l.start > 1 && l.pen < 6.0) {
+                if self.region(l.loc, st, pc, &mut Match::default()) > 0.0 {
+                    continue;
+                }
+                let x = &self.d.locs[l.loc as usize];
+                let (la, lo) = (x.lat as f64 / 1e7, x.lon as f64 / 1e7);
+                let km = |p: &Place| (p.location.lat - la).hypot((p.location.lon - lo) * la.to_radians().cos()) * 111.2;
+                let near = self.corners_anywhere(&a, &w[..l.start], wide).into_iter().filter(|p| km(p) < 8.0);
+                if let Some(mut p) = near.min_by(|p, q| km(p).total_cmp(&km(q))) {
+                    p.confidence = Some(Confidence::Medium);
+                    p.notes.push(format!("Found in nearby {} instead", p.parts.suburb));
+                    return vec![p];
+                }
+            }
+        }
+        vec![]
     }
     fn corner(&self, t: &[String], wide: bool) -> Option<Place> {
         let mut i = 0;
@@ -1669,6 +1913,25 @@ impl Engine {
         }
         (m < i64::MAX).then_some((m, at))
     }
+    /// Streets that cross come close in one place. Streets a block apart come close all the way along.
+    fn side_by_side(&self, x: u32, y: u32) -> bool {
+        let d = &self.d;
+        let (a, b) = (d.houses(x), d.houses(y));
+        let (s1, s2) = (a.len() / 400 + 1, b.len() / 400 + 1);
+        // Measured on known pairs: crossings span under 300 m at 90 m apart, parallel city streets over 1,200 m.
+        // The wider pair catches streets like Collins and Bourke, whose houses never come that close.
+        [(90.0, 330.0), (200.0, 900.0)].into_iter().any(|(gap, span)| {
+            let gap = (gap / M_PER_UNIT).powi(2) as i64;
+            let (mut lo, mut hi) = ((i32::MAX, i32::MAX), (i32::MIN, i32::MIN));
+            for u in a.iter().step_by(s1) {
+                if b.iter().step_by(s2).any(|v| (u.lat as i64 - v.lat as i64).pow(2) + (u.lon as i64 - v.lon as i64).pow(2) < gap) {
+                    lo = (lo.0.min(u.lat), lo.1.min(u.lon));
+                    hi = (hi.0.max(u.lat), hi.1.max(u.lon));
+                }
+            }
+            lo.0 <= hi.0 && ((hi.0 - lo.0) as f64).hypot((hi.1 - lo.1) as f64) * M_PER_UNIT > span
+        })
+    }
     /// The corner by address `a` and street `y`.
     pub fn corner_at(&self, a: u32, y: u32, pen: f32) -> Place {
         let d = &self.d;
@@ -1685,8 +1948,15 @@ impl Engine {
             parts,
         );
         p.address = self.line(&p.parts);
-        p.confidence = Some(if pen < 9.0 { Confidence::High } else { Confidence::Medium });
+        let aside = self.side_by_side(x, y);
+        p.confidence = Some(if pen < 9.0 && !aside { Confidence::High } else { Confidence::Medium });
         p.notes.push("Placed between the closest addresses on each street".into());
+        if aside {
+            p.notes.push("These streets run beside each other and may not meet".into());
+        }
+        if pen >= 5.0 {
+            p.notes.push(format!("Read as {}", p.address));
+        }
         p
     }
 
@@ -1851,11 +2121,27 @@ fn part_of(a: &str, b: &str) -> bool {
             .any(|(i, _)| (i == 0 || b.as_bytes()[i - 1] == b' ') && (i + a.len() == b.len() || b.as_bytes()[i + a.len()] == b' '))
 }
 
-/// Takes country, state and postcode off the end. A full state name may also be part of a place
-/// (Mount Victoria), so that reading is kept too.
+/// Text that `tokens` would change the meaning of: letters or digits it drops, and "36.5".
+fn misread(q: &str) -> Option<(Confidence, String)> {
+    let odd: String = q.chars().filter(|c| !c.is_ascii() && c.is_alphanumeric()).take(10).collect();
+    if !odd.is_empty() {
+        return Some((Confidence::Medium, format!("Characters not read: {odd}")));
+    }
+    // "3.02/36 Smith St" is unit 302, so only a number that a street follows counts.
+    let w: Vec<&str> = q.split([' ', ',']).filter(|w| !w.is_empty()).collect();
+    let i = w.iter().position(|w| {
+        w.split_once('.').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && (a.to_string() + b).bytes().all(|c| c.is_ascii_digit()))
+    })?;
+    let next = w.get(i + 1)?;
+    let unit = i > 0 && UNIT_WORDS.contains(&w[i - 1].to_ascii_uppercase().as_str());
+    (!unit && next.starts_with(|c: char| c.is_ascii_alphabetic()))
+        .then(|| (Confidence::Medium, format!("{} was read as {}", w[i], w[i].replace('.', ""))))
+}
 pub fn is_metro(p: &Parts) -> bool {
     METRO.contains(&(p.suburb.as_str(), p.state.as_str()))
 }
+/// Takes country, state and postcode off the end. A full state name may also be part of a place
+/// (Mount Victoria), so that reading is kept too.
 pub fn tails(mut w: Vec<String>, numbered: bool) -> Vec<(Vec<String>, Option<u8>, Option<u16>)> {
     let (mut st, mut pc) = (None, None);
     let mut other = None;
@@ -1920,7 +2206,8 @@ mod tests {
         assert_eq!(h("12A Smith St").0, Head { num: 12, sfx: "A".into(), ..Default::default() });
         assert_eq!(h("12 5th Avenue"), (n(12, "", 0), "5TH AVENUE".into()));
         assert_eq!(h("Lot 7 Smith St").0.lot, "7");
-        assert_eq!(h("Rear 36 Smith St"), (n(36, "", 0), "SMITH ST".into()));
+        assert_eq!(h("Rear 36 Smith St"), (Head { spot: vec!["REAR".into()], ..n(36, "", 0) }, "SMITH ST".into()));
+        assert!(h("36 1/2 Smith St").0.half);
         assert_eq!(h("Upper Heidelberg Rd"), (Head::default(), "UPPER HEIDELBERG RD".into()));
         assert!(h("PO Box 123 Richmond").0.po_box);
     }

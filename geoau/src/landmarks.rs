@@ -63,7 +63,12 @@ impl Engine {
         }
         // Something, and where it is.
         let n = raw.len();
-        let cue = cues(&raw);
+        let mut cue = cues(&raw);
+        let many = cue.len() > 2;
+        // The place part of another search. Work here is multiplied by the cues out there.
+        if depth > 0 && cue.len() > 2 {
+            cue.drain(1..cue.len() - 1);
+        }
         // "United Petroleum on Wallace Street": the last "on" with a road after it.
         let road = || cue.iter().rev().find(|c| c.rel == Rel::On && self.road(&raw[c.from..]).is_some());
         let clear = cue.iter().find(|c| c.strong).or_else(road);
@@ -92,9 +97,18 @@ impl Engine {
             for c in &cue {
                 self.beside(pl, what(&raw[..c.end]), &raw[c.from..], Some(c.rel), 0.0, depth, &mut hits);
             }
-            for k in (1..n.min(14)).filter(|k| !linked && !cue.iter().any(|c| c.end == *k)) {
+            // Three cues or more is not a plain name.
+            for k in (1..n.min(14)).filter(|k| !linked && !many && !cue.iter().any(|c| c.end == *k)) {
                 self.beside(pl, &raw[..k], &raw[k..], None, 0.0, depth, &mut hits);
                 self.beside(pl, &raw[k..], &raw[..k], None, 1.0, depth, &mut hits);
+            }
+        }
+        // "Sydney Opera House 3000": the state and postcode typed count against a place that has others.
+        let (st, pc) = tails(plain, false).iter().fold((None, None), |a, t| (a.0.or(t.1), a.1.or(t.2)));
+        let st = st.filter(|_| raw.iter().any(|w| state(w) == st));
+        for h in &mut hits {
+            if st.is_some_and(|x| x != pl.spots[h.spot as usize].state) {
+                h.pen += 8.0;
             }
         }
         hits.retain(|h| h.pen < limit_pen.min(20.0));
@@ -134,6 +148,17 @@ impl Engine {
                     p.notes.push(format!("Read as {}", pl.names.get(pl.spots[h.spot as usize].name)));
                 }
                 p.notes.extend(h.note.clone());
+                let s = &pl.spots[h.spot as usize];
+                if st.is_some_and(|x| x != s.state) {
+                    p.notes.push(format!("State should be {}", p.parts.state));
+                    p.confidence = p.confidence.map(|c| c.worst(Confidence::Medium));
+                }
+                if let Some(x) = pc.filter(|x| *x != s.pc && s.pc > 0) {
+                    p.notes.push(format!("Postcode should be {}", p.parts.postcode));
+                    if pc_state(x) != Some(s.state) {
+                        p.confidence = p.confidence.map(|c| c.worst(Confidence::Medium));
+                    }
+                }
                 p
             })
             .collect();
@@ -145,7 +170,7 @@ impl Engine {
     pub fn better_than_suburb(&self, q: &str, a: &Answer) -> Option<Place> {
         let pl = self.places.as_ref()?;
         let p = a.results.first().filter(|p| p.kind == "suburb")?;
-        let alias = p.matched.as_ref()?.suburb == Some(M::Alias);
+        let alias = p.matched.as_ref()?.suburb == Some(M::Alias) && !is_metro(&p.parts);
         let (w, st, _) = tails(tokens(q, false), false).swap_remove(0);
         let w = words(&w.join(" "));
         if !alias && !w.iter().any(|x| SITES.contains(&x.as_str())) {

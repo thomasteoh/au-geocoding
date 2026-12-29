@@ -126,6 +126,55 @@ fn line(f: &dyn Fn(&str) -> Option<String>) -> Result<String, Oops> {
     }
     Ok(o)
 }
+/// The address column with the suburb, state and postcode columns after it. What the address already ends with is
+/// not repeated. Only its end counts: "12 Richmond Rd" does not say Richmond.
+fn joined(full: &str, suburb: &str, state: &str, pc: &str) -> String {
+    let mut t = text::tokens(full, false);
+    let mut add = vec![];
+    if matches!(t.last().map(String::as_str), Some("AUSTRALIA" | "AUS")) {
+        t.pop();
+    }
+    let digits = |x: &String| x.len() == 4 && x.bytes().all(|b| b.is_ascii_digit());
+    if t.len() > 1 && t.last().is_some_and(digits) {
+        if t.last().map(String::as_str) != Some(pc) && !pc.is_empty() {
+            add.push(pc);
+        }
+        t.pop();
+    } else {
+        add.push(pc);
+    }
+    match text::state_tail(&t).filter(|x| x.1 < t.len()) {
+        Some((s, n)) => {
+            let same = text::state_tail(&text::tokens(state, false)).is_none_or(|x| x.0 == s);
+            if !same {
+                add.push(state);
+            }
+            t.truncate(t.len() - n);
+        }
+        None => add.push(state),
+    }
+    let s = text::tokens(suburb, false);
+    if !(t.len() > s.len() && t.ends_with(&s)) {
+        add.push(suburb);
+    }
+    let mut o = full.to_string();
+    for x in add.iter().rev().filter(|x| !x.is_empty()) {
+        o.push_str(", ");
+        o.push_str(x);
+    }
+    o
+}
+/// UTF-8, or failing that the Windows-1252 that Excel saves a CSV in.
+fn utf8(b: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if std::str::from_utf8(b).is_ok() {
+        return b.into();
+    }
+    const HIGH: [char; 32] = [
+        '€', ' ', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', ' ', 'Ž', ' ', ' ', '‘', '’', '“', '”', '•', '–', '—', '˜', '™',
+        'š', '›', 'œ', ' ', 'ž', 'Ÿ',
+    ];
+    b.iter().map(|b| if (128..160).contains(b) { HIGH[*b as usize - 128] } else { *b as char }).collect::<String>().into_bytes().into()
+}
 fn geojson(r: &[Place]) -> Value {
     json!({ "type": "FeatureCollection", "features": r.iter().map(|p| { let mut v = json!(p); v.as_object_mut().unwrap().remove("location"); json!({ "type": "Feature", "geometry": { "type": "Point", "coordinates": [p.location.lon, p.location.lat] }, "properties": v }) }).collect::<Vec<_>>() })
 }
@@ -172,8 +221,10 @@ async fn search(State(a): S, q: Result<Query<HashMap<String, String>>, axum::ext
     let m = args(q, &["q", "unit", "number", "street", "suburb", "state", "postcode", "limit", "format", "log", "places"])?;
     let line = line(&|k| m.get(k).cloned())?;
     let n = num(&m, "limit", Some(5usize), 1, 20)?;
-    let r = if flag(&m, "places")? { a.e.search(&line, n) } else { a.e.addresses(&line, n).0 };
-    a.note("search", &line, &r, m.get("log").is_none_or(|x| x != "false"));
+    let (places, log) = (flag(&m, "places")?, flag(&m, "log")?);
+    // A hard search can take tens of milliseconds, and must not hold up the others on this thread.
+    let r = tokio::task::block_in_place(|| if places { a.e.search(&line, n) } else { a.e.addresses(&line, n).0 });
+    a.note("search", &line, &r, log);
     match m.get("format").map(String::as_str) {
         None | Some("json") => {}
         Some("geojson") => return Ok(Json(geojson(&r.results)).into_response()),
@@ -306,7 +357,10 @@ async fn batch(
 ) -> R {
     let places = flag(&args(q, &["places"])?, "places")?;
     let _p = a.batches.acquire().await.map_err(|_| bad("shutting down"))?;
-    let csv = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("text/csv"));
+    let csv = h
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/csv"));
     let cap = move |n: usize| -> Result<(), Oops> {
         let m = if keyed { MAX_ROWS } else { FREE_ROWS };
         if n > m {
@@ -333,6 +387,7 @@ async fn batch(
             }
         };
         if csv {
+            let b = utf8(&b);
             let mut r = csv::ReaderBuilder::new().flexible(true).from_reader(&b[..]);
             let head = r.headers().map_err(|e| bad(format!("Cannot read the CSV header: {e}")))?.clone();
             let find = |names: &[&str]| {
@@ -350,6 +405,9 @@ async fn batch(
                 find(&["postcode", "post_code", "zip", "postal_code"]),
             ];
             if full.is_none() && cols.iter().all(Option::is_none) {
+                if head.len() == 1 && head[0].contains([';', '\t']) {
+                    return Err(bad("The columns must be separated by commas."));
+                }
                 return Err(bad("No address column found. Name one 'address', or use street, suburb, state and postcode."));
             }
             let rows = r.records().collect::<Result<Vec<_>, _>>().map_err(|e| bad(format!("Cannot read the CSV: {e}")))?;
@@ -360,15 +418,7 @@ async fn batch(
                     let c = |i: Option<usize>| i.and_then(|i| w.get(i)).unwrap_or("").trim().to_string();
                     // "address" may hold the street part only, with suburb and postcode beside it.
                     let q = if full.is_some() {
-                        let q = [c(full), c(cols[3]), c(cols[4]), c(cols[5])];
-                        let up = q[0].to_ascii_uppercase();
-                        let mut o = q[0].clone();
-                        for x in &q[1..] {
-                            if !x.is_empty() && !up.contains(&x.to_ascii_uppercase()) {
-                                o.push_str(", ");
-                                o.push_str(x);
-                            }
-                        }
+                        let o = joined(&c(full), &c(cols[3]), &c(cols[4]), &c(cols[5]));
                         line(&|k| (k == "q").then(|| o.clone()))
                     } else {
                         line(&|k| FIELDS.iter().position(|f| *f == k).map(|i| c(cols[i])))
@@ -431,13 +481,16 @@ async fn batch(
             .map(|v| {
                 let q = match v {
                     Value::String(s) => line(&|k| (k == "q").then(|| s.clone())),
-                    Value::Object(m) => line(&|k| {
-                        m.get(k).and_then(|x| match x {
-                            Value::String(s) => Some(s.clone()),
-                            Value::Number(n) => Some(n.to_string()),
-                            _ => None,
-                        })
-                    }),
+                    Value::Object(m) => match m.keys().find(|k| !FIELDS.contains(&k.as_str()) && !matches!(k.as_str(), "q" | "ref")) {
+                        Some(k) => Err(bad(format!("Unknown field '{k}'. Use q, or {}, and ref.", FIELDS.join(", ")))),
+                        None => line(&|k| {
+                            m.get(k).and_then(|x| match x {
+                                Value::String(s) => Some(s.clone()),
+                                Value::Number(n) => Some(n.to_string()),
+                                _ => None,
+                            })
+                        }),
+                    },
                     _ => Err(bad("Each item must be a string or an object.")),
                 };
                 let mut o = match one(&q) {
@@ -465,7 +518,7 @@ async fn gate(State(a): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut r: Re
     let h = r.headers();
     let get = |n: &str| h.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
     let key = get("authorization")
-        .and_then(|v| v.strip_prefix("Bearer ").map(str::to_string))
+        .and_then(|v| v.split_once(' ').filter(|x| x.0.eq_ignore_ascii_case("bearer")).map(|x| x.1.trim().to_string()))
         .or_else(|| get("x-api-key"))
         .or_else(|| r.uri().query().and_then(|q| q.split('&').find_map(|p| p.strip_prefix("key=").map(str::to_string))));
     let keyed = match key {
@@ -558,12 +611,28 @@ pub fn router(a: Arc<App>) -> Router {
         )
         .route(
             "/metrics",
-            get(|State(a): S| async move {
-                format!("geoau_requests_total {}\ngeoau_request_seconds_sum {}\n", a.n.load(Relaxed), a.us.load(Relaxed) as f64 / 1e6)
+            get(|State(a): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap| async move {
+                // For programs on this machine. A proxy adds the header, so visitors never see it.
+                if !peer.ip().is_loopback() || h.contains_key("x-forwarded-for") {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                format!("geoau_requests_total {}\ngeoau_request_seconds_sum {}\n", a.n.load(Relaxed), a.us.load(Relaxed) as f64 / 1e6).into_response()
             }),
         )
         .route("/", get(|State(a): S| async move { a.site.page("") }))
         .route("/{*p}", get(|State(a): S, Path(p): Path<String>| async move { a.site.page(&p) }))
+        .layer(tower_http::catch_panic::CatchPanicLayer::custom(|e: Box<dyn std::any::Any + Send>| {
+            let why = e.downcast_ref::<String>().map(String::as_str).or_else(|| e.downcast_ref::<&str>().copied()).unwrap_or("");
+            tracing::error!("panic: {why}");
+            Oops(StatusCode::INTERNAL_SERVER_ERROR, "internal", "This request failed. The failure was logged.".into()).into_response()
+        }))
+        .layer(middleware::map_response(|mut r: Response| async {
+            let h = r.headers_mut();
+            h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+            h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+            h.insert("referrer-policy", HeaderValue::from_static("strict-origin-when-cross-origin"));
+            r
+        }))
         .layer(tower_http::cors::CorsLayer::permissive())
         .layer(tower_http::compression::CompressionLayer::new())
         .with_state(a)
@@ -588,4 +657,24 @@ pub async fn serve(a: App, addr: SocketAddr) -> Result<()> {
     axum::serve(l, router(a).into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(stop).await?;
     tokio::time::sleep(Duration::from_millis(2100)).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn csv_columns_join() {
+        let is = |a: &str, s: &str, st: &str, p: &str, want: &str| assert_eq!(joined(a, s, st, p), want);
+        is("12 Richmond Rd", "Richmond", "VIC", "3121", "12 Richmond Rd, Richmond, VIC, 3121");
+        is("5 Salisbury St", "Uralla", "SA", "", "5 Salisbury St, Uralla, SA");
+        is("3000 Albany Hwy", "Kelmscott", "WA", "6111", "3000 Albany Hwy, Kelmscott, WA, 6111");
+        is("36 Collins St Melbourne VIC 3000", "Melbourne", "vic", "3000", "36 Collins St Melbourne VIC 3000");
+        is("36 Collins St, Melbourne", "MELBOURNE", "Victoria", "3000", "36 Collins St, Melbourne, Victoria, 3000");
+        is("36 Collins St", "", "", "", "36 Collins St");
+    }
+    #[test]
+    fn old_excel_text() {
+        assert_eq!(&*utf8(b"Caf\xe9 O\x92Brien"), "Café O’Brien".as_bytes());
+        assert_eq!(&*utf8("Café".as_bytes()), "Café".as_bytes());
+    }
 }

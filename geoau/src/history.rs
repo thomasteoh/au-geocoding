@@ -81,8 +81,19 @@ fn differ(id: String, old: Option<Place>, new: Option<Place>) -> Vec<Change> {
             }
             let (mut b, mut a) = (Map::new(), Map::new());
             let (op, np) = (o.parcel.clone().unwrap_or_default(), n.parcel.clone().unwrap_or_default());
-            for (k, x, y) in [("address", &o.address, &n.address), ("building", &o.parts.building, &n.parts.building), ("parcel", &op, &np)]
-            {
+            let main = |p: &Place| p.main_address_id.clone().unwrap_or_default();
+            let (om, nm) = (main(&o), main(&n));
+            // A move reports these with it.
+            let same = |p: &Place| if m > MOVED_M { String::new() } else { p.accuracy.to_string() };
+            let (oa, na) = (same(&o), same(&n));
+            for (k, x, y) in [
+                ("address", &o.address, &n.address),
+                ("building", &o.parts.building, &n.parts.building),
+                ("lot", &o.parts.lot, &n.parts.lot),
+                ("parcel", &op, &np),
+                ("main_address_id", &om, &nm),
+                ("accuracy", &oa, &na),
+            ] {
                 if x != y {
                     b.insert(k.into(), json!(x));
                     a.insert(k.into(), json!(y));
@@ -104,13 +115,29 @@ const SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS change_id ON change(id);
     CREATE INDEX IF NOT EXISTS change_type ON change(type,state);";
 
-pub fn compare(old: &Engine, new: &Engine, file: &Path) -> Result<()> {
+/// Current addresses in each state.
+fn current(e: &Engine) -> [usize; PIDS.len()] {
+    let mut n = [0; PIDS.len()];
+    e.d.addrs.iter().filter(|a| !a.retired()).for_each(|a| n[(a.flags & 15) as usize] += 1);
+    n
+}
+
+/// `force` accepts a state that is gone or much smaller. A release loaded only in part looks just the same.
+pub fn compare(old: &Engine, new: &Engine, file: &Path, force: bool) -> Result<()> {
     let (was, now) = (release(old)?, release(new)?);
     ensure!(was < now, "{was} is not earlier than {now}");
     ensure!(
         old.d.meta.len() > 2 && new.d.meta.len() > 2 && old.d.meta.get(2) == new.d.meta.get(2),
         "the two files were built by different versions of geoau; rebuild the older one first"
     );
+    for (i, (a, b)) in current(old).into_iter().zip(current(new)).enumerate() {
+        let s = PIDS[i][2..].trim_end_matches('_');
+        ensure!(a == 0 || b > 0, "{s} is missing from {now}, so its changes could never be recorded. Load it and build again");
+        ensure!(
+            force || b as f64 >= a as f64 * 0.98,
+            "{s} falls from {a} current addresses to {b}. Check that the release was loaded in full; if that is right, use --force"
+        );
+    }
     let mut c = Connection::open(file)?;
     c.execute_batch(SCHEMA)?;
     let last: Option<String> = c.query_row("SELECT max(id) FROM release", [], |r| r.get(0))?;

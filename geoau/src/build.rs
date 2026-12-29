@@ -68,7 +68,7 @@ fn median(v: &mut [i32]) -> i32 {
 
 /// Raised whenever the same G-NAF record would be written out differently, so that releases built by
 /// different versions are never compared.
-const RULES: &str = "1";
+const RULES: &str = "2";
 /// "G-NAF November 2026" is release 2026-11.
 pub fn release_id(name: &str) -> Option<String> {
     const M: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -77,6 +77,27 @@ pub fn release_id(name: &str) -> Option<String> {
         let m = M.iter().position(|m| w[0].starts_with(m))?;
         (w[1].len() == 4 && w[1].bytes().all(|b| b.is_ascii_digit())).then(|| format!("{}-{:02}", w[1], m + 1))
     })
+}
+/// Points for streets or suburbs, by id, from every state's file with this ending.
+fn points(dir: &Path, end: &str, id: usize) -> Result<FxHashMap<String, (i32, i32)>> {
+    let mut o = FxHashMap::default();
+    for f in std::fs::read_dir(dir)? {
+        let f = f?.path();
+        // LOCALITY_POINT is also how STREET_LOCALITY_POINT ends.
+        let Some(n) = f.file_name().map(|n| n.to_string_lossy().to_string()) else { continue };
+        if n.split_once('_').is_none_or(|x| x.1 != end) {
+            continue;
+        }
+        for l in std::fs::read_to_string(&f)?.lines().skip(1) {
+            let c: Vec<&str> = l.trim_end().split('|').collect();
+            let k = c.len();
+            if k > id && c[2].is_empty() {
+                let at = |s: &str| s.parse::<f64>().map(|x| (x * 1e7).round() as i32).with_context(|| format!("bad point in {n}: {l}"));
+                o.insert(c[id].to_string(), (at(c[k - 1])?, at(c[k - 2])?));
+            }
+        }
+    }
+    Ok(o)
 }
 /// Reads the ADDRESS_FEATURE files, which tie together the ids an address has had.
 fn links(dir: &Path, find: &dyn Fn(&str) -> Option<u32>) -> Result<Vec<Link>> {
@@ -185,26 +206,48 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
         name: String,
         state: u8,
         pc: u16,
+        at: Option<(i32, i32)>,
     }
     struct RawSt {
         name: String,
         typ: u16,
         sfx: u8,
         loc: u32,
+        at: Option<(i32, i32)>,
     }
+    // Streets and suburbs with no addresses still have a place on the map.
+    let (spt, lpt) = match history {
+        Some(h) => (points(h, "STREET_LOCALITY_POINT_psv.psv", 3)?, points(h, "LOCALITY_POINT_psv.psv", 3)?),
+        None => Default::default(),
+    };
     let (mut li, mut rl): (FxHashMap<String, u32>, Vec<RawLoc>) = Default::default();
-    each(&c, "SELECT locality_pid,locality_name,state_pid,primary_postcode FROM LOCALITY", &mut |r| {
+    each(&c, "SELECT locality_pid,locality_name,state_pid,primary_postcode,locality_class_code FROM LOCALITY", &mut |r| {
         li.insert(s(r, 0), rl.len() as u32);
-        rl.push(RawLoc { name: s(r, 1), state: st[&s(r, 2)], pc: n(r, 3) as u16 });
+        rl.push(RawLoc {
+            name: s(r, 1),
+            state: st[&s(r, 2)],
+            pc: n(r, 3) as u16,
+            at: lpt.get(&s(r, 0)).copied().filter(|_| s(r, 4) == "G"),
+        });
         Ok(())
     })?;
     let (mut si, mut rs): (FxHashMap<String, u32>, Vec<RawSt>) = Default::default();
-    each(&c, "SELECT street_locality_pid,street_name,street_type_code,street_suffix_code,locality_pid FROM STREET_LOCALITY", &mut |r| {
-        let Some(&loc) = li.get(&s(r, 4)) else { return Ok(()) };
-        si.insert(s(r, 0), rs.len() as u32);
-        rs.push(RawSt { name: s(r, 1), typ: types.id(&norm(&s(r, 2))) as u16, sfx: *sfx.get(&s(r, 3)).unwrap_or(&0), loc });
-        Ok(())
-    })?;
+    each(
+        &c,
+        "SELECT street_locality_pid,street_name,street_type_code,street_suffix_code,locality_pid,street_class_code FROM STREET_LOCALITY",
+        &mut |r| {
+            let Some(&loc) = li.get(&s(r, 4)) else { return Ok(()) };
+            si.insert(s(r, 0), rs.len() as u32);
+            rs.push(RawSt {
+                name: s(r, 1),
+                typ: types.id(&norm(&s(r, 2))) as u16,
+                sfx: *sfx.get(&s(r, 3)).unwrap_or(&0),
+                loc,
+                at: spt.get(&s(r, 0)).copied().filter(|_| s(r, 5) == "C"),
+            });
+            Ok(())
+        },
+    )?;
     log(format!("{} suburbs, {} streets read", rl.len(), rs.len()));
 
     // Points and details in parallel; both keyed by id.
@@ -240,13 +283,13 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
                     return Ok(());
                 };
                 let num = n(r, 3);
-                let lot = if num == 0 { format!("{}{}{}", s(r, 15), s(r, 16), s(r, 17)) } else { String::new() };
+                let lot = format!("{}{}{}", s(r, 15), s(r, 16), s(r, 17));
                 let e = [s(r, 2), s(r, 4), s(r, 6), s(r, 8), s(r, 10), s(r, 12), s(r, 14), lot, s(r, 18)];
                 let ext = if e.iter().all(String::is_empty) { 0 } else { ext.id(&e.join("\t")) };
                 let conf = match r.get_ref(20) {
                     Ok(ValueRef::Real(f)) => f as i32,
                     Ok(ValueRef::Integer(i)) => i as i32,
-                    _ => -1,
+                    x => anyhow::bail!("address {} has the confidence {x:?}, which is not a number", s(r, 0)),
                 }
                 .clamp(-1, 2)
                     + 1;
@@ -277,11 +320,13 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
                 Ok(())
             },
         )?;
+        anyhow::ensure!(bad as usize <= rows.len() / 1000, "{bad} addresses have no street or an unusual id: is STREET_LOCALITY complete?");
         eprintln!("skipped {bad} addresses with no street or an unusual id");
         Ok((pts.join().unwrap()?, (rows, ext, parcels)))
     })?;
     let (mut rows, ext, parcels) = rows;
     log(format!("{} addresses, {} points read", rows.len(), pts.len()));
+    let before = rows.len();
     rows.retain_mut(|r| {
         let k = ((r.3.flags & 15) as u64) << 32 | r.3.pid as u64;
         match pts.binary_search_by_key(&k, |x| x.0) {
@@ -293,6 +338,11 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
         }
     });
     drop(pts);
+    let lost = before - rows.len();
+    anyhow::ensure!(lost <= before / 1000, "{lost} of {before} addresses have no point: is ADDRESS_DEFAULT_GEOCODE complete?");
+    if lost > 0 {
+        eprintln!("skipped {lost} addresses with no point");
+    }
 
     // Order suburbs by name and state, streets by suburb and name, addresses by street and number.
     let mut names = Pool::default();
@@ -306,6 +356,12 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
     let mut lused = vec![false; rl.len()];
     for (x, u) in rs.iter().zip(&used) {
         lused[x.loc as usize] |= u;
+    }
+    for (l, x) in lused.iter_mut().zip(&rl) {
+        *l |= x.at.is_some();
+    }
+    for (u, x) in used.iter_mut().zip(&rs) {
+        *u |= x.at.is_some() && lused[x.loc as usize];
     }
     let mut lo: Vec<u32> = (0..rl.len() as u32).filter(|i| lused[*i as usize]).collect();
     lo.sort_by(|a, b| {
@@ -339,6 +395,8 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
                 disp: disp.id(&title(&x.name)),
                 typ: x.typ,
                 suffix: x.sfx,
+                lat: x.at.unwrap_or_default().0,
+                lon: x.at.unwrap_or_default().1,
                 ..Default::default()
             }
         })
@@ -347,7 +405,20 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
         .iter()
         .map(|o| {
             let x = &rl[*o as usize];
-            Loc { name: lnames.id(&norm(&x.name)), first: ldisp.id(&title(&x.name)), pc: x.pc, state: x.state, ..Default::default() }
+            let (lat, lon) = x.at.unwrap_or_default();
+            Loc {
+                name: lnames.id(&norm(&x.name)),
+                first: ldisp.id(&title(&x.name)),
+                pc: x.pc,
+                state: x.state,
+                lat,
+                lon,
+                s: lat,
+                n: lat,
+                w: lon,
+                e: lon,
+                ..Default::default()
+            }
         })
         .collect();
     let mut at = 0;
@@ -377,6 +448,10 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
             close(cur, &mut lla, &mut llo, &mut locs);
             cur = l;
         }
+        streets[i].first = a as u32;
+        if a == at {
+            continue;
+        }
         let (mut la, mut ln, mut pc) = (vec![], vec![], FxHashMap::<u16, u32>::default());
         for r in &rows[a..at] {
             la.push(r.3.lat);
@@ -395,13 +470,27 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
             rows[a..at].iter().min_by_key(|r| (r.3.lat as i64 - x as i64).pow(2) + (r.3.lon as i64 - y as i64).pow(2)).unwrap().3
         };
         let x = &mut streets[i];
-        x.first = a as u32;
         x.lat = mid.lat;
         x.lon = mid.lon;
         x.pc = pc.into_iter().max_by_key(|p| (p.1, p.0)).unwrap().0;
     }
     close(cur, &mut lla, &mut llo, &mut locs);
-    log(format!("sorted: {} streets, {} suburbs with addresses", streets.len(), locs.len()));
+    // A street with no addresses takes the postcode most of its suburb has.
+    let mut most: FxHashMap<u32, (u32, u16)> = FxHashMap::default();
+    for ((pc, l), v) in &pcm {
+        let m = most.entry(*l).or_default();
+        *m = (*m).max((v.0, *pc));
+    }
+    let mut empty = 0;
+    for i in 0..streets.len() {
+        let end = streets.get(i + 1).map_or(rows.len() as u32, |z| z.first);
+        if streets[i].first == end {
+            let l = streets[i].loc;
+            streets[i].pc = most.get(&l).map_or(locs[l as usize].pc, |m| m.1);
+            empty += 1;
+        }
+    }
+    log(format!("sorted: {} streets, {empty} of them with no addresses, and {} suburbs", streets.len(), locs.len()));
 
     // Names: official first, then aliases.
     let mut keys: Vec<Key> = streets
@@ -425,7 +514,8 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
                     suffix: *sfx.get(&s(r, 3)).unwrap_or(&0),
                     alias: 1,
                 };
-                if !(k.name == streets[i as usize].name && k.typ == streets[i as usize].typ) {
+                let x = &streets[i as usize];
+                if (k.name, k.typ, k.suffix) != (x.name, x.typ, x.suffix) {
                     keys.push(k);
                 }
             }
@@ -516,14 +606,14 @@ pub fn build(db: &str, history: Option<&Path>, out: &Path, release: &str) -> Res
             }
         }
         l.push_str(&format!(" {:04}", hs.pc));
-        ac.push((l, k.street, if k.alias == 1 { cnt / 4 } else { cnt }));
+        ac.push((l, k.street, (if k.alias == 1 { cnt / 4 } else { cnt }).max(1)));
     }
     for k in lkeys.iter().filter(|k| k.alias < 2) {
         let x = &locs[k.loc as usize];
         ac.push((
             format!("{} {} {:04}", lnames.v[k.name as usize], STATES[x.state as usize], x.pc),
             k.loc | 1 << 31,
-            if k.alias == 1 { x.count / 4 } else { x.count },
+            (if k.alias == 1 { x.count / 4 } else { x.count }).max(1),
         ));
     }
     ac.sort();

@@ -25,6 +25,9 @@ if [[ -f "$D/places.bin" ]]; then
   old=$(stat -c %s "$D/places.bin"); new=$(stat -c %s "$N")
   (( new * 10 > old * 9 )) || { echo "The new file is over 10% smaller ($new against $old bytes)" >&2; exit 1; }
 fi
+# The check above allows many small losses in a row, so there is a floor as well.
+least="${GEOAU_LEAST:-400000}"; n=$("$G" --data "$D/geoau.bin" --places "$N" list-places | wc -l)
+(( n >= least )) || { echo "The new file has only $n places; at least $least are expected" >&2; exit 1; }
 while IFS='|' read -r q want; do
   got=$("$G" --data "$D/geoau.bin" --places "$N" search "$q")
   grep -qF "$want" <<<"$got" || { echo "'$q' no longer finds '$want'" >&2; exit 1; }
@@ -35,12 +38,14 @@ Coles in Tunstall Square|Coles, Doncaster East
 Brisbane Airport|"airport"
 Q
 
+rm -f "$D/places.bin.prev"
 if [[ -f "$D/places.bin" ]]; then cp -p "$D/places.bin" "$D/places.bin.prev"; fi
 mv "$N" "$D/places.bin"
 up() { systemctl --user restart geoau && curl -fsS --retry 20 --retry-delay 1 --retry-all-errors "$GEOAU_URL/healthz" 2>/dev/null; }
 if [[ -n "${GEOAU_URL:-}" ]] && ! up; then
   echo "The server did not start with the new landmarks; putting the old ones back" >&2
-  mv "$D/places.bin.prev" "$D/places.bin"; up; exit 1
+  if [[ -f "$D/places.bin.prev" ]]; then mv "$D/places.bin.prev" "$D/places.bin"; else rm -f "$D/places.bin"; fi
+  up; exit 1
 fi
 touch -r "$F" "$SEEN"
 echo; echo "Landmarks updated to the map of $(date -u -r "$SEEN" '+%-d %B %Y')"

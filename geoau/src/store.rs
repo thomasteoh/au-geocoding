@@ -94,6 +94,8 @@ fn run(mut c: Connection, rx: Receiver<Event>) {
             if pruned.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
                 let d = format!("-{KEEP_DAYS} days");
                 c.execute("DELETE FROM hard WHERE last < date('now',?)", [&d])?;
+                // One bad import can add hundreds of thousands of rows; the least common are of least use.
+                c.execute("DELETE FROM hard WHERE rowid IN (SELECT rowid FROM hard ORDER BY n DESC,last DESC LIMIT -1 OFFSET 200000)", [])?;
                 c.execute("DELETE FROM feedback WHERE day < date('now',?)", [&d])?;
                 pruned = Some(Instant::now());
             }

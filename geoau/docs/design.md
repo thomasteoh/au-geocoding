@@ -93,10 +93,25 @@ A set of 500 reference addresses had their street types removed and other damage
 ## Known gaps
 
 - PO box postcodes outside Victoria are missing, and only five in Victoria are present.
-- There are no businesses or landmarks.
+- About 98,000 streets marked unconfirmed in G-NAF, and those with no point, are left out when they have no addresses.
+- `/v1/changes` compares each release with the one before, so a point that drifts by under 1 m each time is never reported.
+- `geoau.db` holds the API keys and has no backup. A failed weekly refresh sends no alert; it only shows in the service log.
+- Corners are found from houses, not road lines. Two parallel streets a short block apart can still be called a corner with high confidence.
 - Suburb answers have a point and a box, and no boundary.
 - Census areas and council areas are not returned. Both need more source data.
 - `geoau build` reads the SQLite copy made by the older system's loader. It should read the G-NAF download directly.
+
+## How it is checked
+
+A formal proof would show that the code matches a specification. The hard part here is the specification: whether a misspelling means one street or another is a judgement, and no proof covers it. So the parts that are exact are checked exhaustively, and the judgement is held to rules.
+
+- **The data file.** `geoau verify` checks every row for what the search assumes: tables are sorted, indexes point at something, every street can be reached, text is UTF-8, and the typo index equals one built afresh. It takes under a second, and `geoau build` refuses to finish without it.
+- **Small algorithms.** Unit tests try every pair of 364 short words against a second, plain implementation of edit distance, and confirm that the typo index finds a word exactly when it is one edit away. Nearest-address search is compared with a full scan.
+- **Answers.** `geoau check --contract 3000` takes real addresses and changes them: a letter, range, level, unit or direction that isn't there, extra words, another state's postcode, other case and spacing. A difference must show in the notes and lower the confidence. Spelling that means nothing must change nothing.
+- **Known failures.** `geoau check --golden tests/unsure.tsv` holds searches that must never get a confident answer.
+- **Releases.** `geoau build` stops when addresses have no point or an unreadable confidence. `geoau compare` stops when a state is missing or loses more than 2% of its addresses. `scripts/new-release.sh` can be interrupted anywhere and run again.
+
+In the code, `Match::differs` records a difference together with the best confidence it allows, so a note can't be forgotten while the confidence stays high.
 
 ## Landmarks
 
