@@ -217,7 +217,7 @@ pub fn edits(a: &[u8], b: &[u8], max: usize) -> usize {
         p2 = p;
         p = c;
     }
-    p[b.len()] as usize
+    (p[b.len()] as usize).min(max + 1)
 }
 
 #[cfg(test)]

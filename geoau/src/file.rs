@@ -415,3 +415,192 @@ impl Addr {
         self.flags >> 6 == 0
     }
 }
+
+/// Checks that the file keeps every promise the search relies on. A search never checks these itself: it assumes that
+/// tables are sorted, that every index points at something, and that text is UTF-8.
+pub fn verify(p: &Path) -> Result<()> {
+    use rayon::prelude::*;
+    let s = Sections::open(p)?;
+    let d = Data::open(p)?;
+    let bad = std::cell::RefCell::new(Vec::<String>::new());
+    let must = |ok: bool, what: &str| {
+        if !ok {
+            bad.borrow_mut().push(what.into());
+        }
+    };
+    let names =
+        ["names", "loc_names", "disp", "loc_disp", "types", "type_abbr", "suffixes", "ftypes", "ltypes", "ext", "parcel", "meta", "ac"];
+    for n in names {
+        let x = s.strs(n)?;
+        let whole = !x.o.is_empty() && x.o[0] == 0 && x.o[x.o.len() - 1] as usize == x.t.len() && x.o.windows(2).all(|w| w[0] <= w[1]);
+        must(whole, &format!("{n}: offsets are in order and cover the text"));
+        let read = whole && x.o.par_windows(2).all(|w| std::str::from_utf8(&x.t[w[0] as usize..w[1] as usize]).is_ok());
+        must(read, &format!("{n}: every entry is UTF-8"));
+    }
+    if bad.borrow().is_empty() {
+        let (na, ns, nl) = (d.addrs.len(), d.streets.len().saturating_sub(1), d.locs.len());
+        let (nn, nk) = (d.names.len(), d.keys.len());
+        for (n, x) in [("names", d.names), ("loc_names", d.loc_names)] {
+            must((1..x.len()).into_par_iter().all(|i| x.get(i as u32 - 1) < x.get(i as u32)), &format!("{n}: sorted, no repeats"));
+        }
+        must((1..d.ac.len()).into_par_iter().all(|i| d.ac.get(i as u32 - 1) <= d.ac.get(i as u32)), "ac: sorted");
+        must(d.streets.windows(2).all(|w| w[0].first <= w[1].first), "streets: houses are in order");
+        must(d.streets.first().is_some_and(|s| s.first == 0) && d.streets[ns].first as usize == na, "streets: cover every address");
+        let fits = |s: &Street| {
+            (s.loc as usize) < nl
+                && (s.name as usize) < nn
+                && (s.disp as usize) < d.disp.len()
+                && (s.typ as usize) < d.types.len()
+                && (s.suffix as usize) < d.suffixes.len()
+        };
+        must(d.streets[..ns].iter().all(fits), "streets: point at things that exist");
+        must(
+            d.addrs.par_iter().all(|a| {
+                (a.ext == 0 || (a.ext as usize) < d.ext.len())
+                    && (a.ftype as usize) < d.ftypes.len()
+                    && (a.ltype as usize) < d.ltypes.len()
+                    && (a.geo as usize) < GEO.len()
+                    && a.flags & 15 < 9
+            }),
+            "addrs: point at things that exist",
+        );
+        let land = |la: i32, lo: i32| (-560_000_000..=-80_000_000).contains(&la) && (720_000_000..=1_700_000_000).contains(&lo);
+        must(d.addrs.par_iter().all(|a| land(a.lat, a.lon)), "addrs: are in Australia");
+        // G-NAF has a few like "49-43".
+        let back = d.addrs.par_iter().filter(|a| a.last > 0 && a.last < a.num).count();
+        must(back < na / 100_000 + 1, "addrs: ranges run upwards");
+        must(
+            (0..ns).into_par_iter().all(|s| d.houses(s as u32).windows(2).all(|w| w[0].num <= w[1].num)),
+            "addrs: sorted by number in a street",
+        );
+        must(d.parcel.len() == na, "parcel: one for each address");
+        must(
+            d.key_at.len() == nl + 1 && d.key_at.windows(2).all(|w| w[0] <= w[1]) && d.key_at[nl] as usize == nk,
+            "key_at: covers every key",
+        );
+        must(d.keys.windows(2).all(|w| w[0] <= w[1]), "keys: sorted");
+        must(
+            d.keys.iter().all(|k| (k.street as usize) < ns && (k.name as usize) < nn && (k.typ as usize) < d.types.len()),
+            "keys: point at things that exist",
+        );
+        must((0..nl).all(|l| d.loc_streets(l as u32).iter().all(|k| k.loc as usize == l)), "key_at: each suburb has its own keys");
+        let mut reached = vec![false; ns];
+        d.keys.iter().filter(|k| (k.street as usize) < ns).for_each(|k| reached[k.street as usize] = true);
+        must(reached.iter().all(|x| *x), "keys: every street can be found");
+        must(d.name_at.len() == nn + 1 && d.name_at[nn] as usize == d.by_name.len() && d.by_name.len() == nk, "by_name: has every key");
+        must(
+            (0..nn).all(|n| {
+                d.by_name[d.name_at[n] as usize..d.name_at[n + 1] as usize].iter().all(|k| d.keys[*k as usize].name as usize == n)
+            }),
+            "by_name: grouped by name",
+        );
+        must(
+            d.loc_keys.windows(2).all(|w| w[0] <= w[1])
+                && d.loc_keys.iter().all(|k| (k.loc as usize) < nl && (k.name as usize) < d.loc_names.len()),
+            "loc_keys: sorted, and point at suburbs",
+        );
+        must(
+            d.pcs.windows(2).all(|w| w[0].pc <= w[1].pc) && d.pcs.iter().all(|p| (p.loc as usize) < nl),
+            "pcs: sorted, and point at suburbs",
+        );
+        let id = |i: &u32| (d.addrs[*i as usize].flags & 15, d.addrs[*i as usize].pid);
+        must(
+            d.by_pid.len() == na
+                && d.by_pid.par_iter().all(|i| (*i as usize) < na)
+                && d.by_pid.par_windows(2).all(|w| id(&w[0]) < id(&w[1])),
+            "by_pid: every id once, sorted",
+        );
+        must(d.points.par_iter().all(|p| (p.addr as usize) < na && land(p.lat, p.lon)), "points: point at addresses");
+        let pair = |v: &[[u32; 2]], n: usize| {
+            v.windows(2).all(|w| w[0][0] < w[1][0]) && v.iter().all(|x| (x[0] as usize) < na && (x[1] as usize) < n)
+        };
+        must(pair(d.alias_of, na), "alias_of: sorted, and points at addresses");
+        must(pair(d.link_of, d.links.len()), "link_of: sorted, and points at links");
+        must(
+            d.links.windows(2).all(|w| (w[0].group, w[0].from) <= (w[1].group, w[1].from))
+                && d.links.iter().all(|l| (l.addr as usize) < na),
+            "links: oldest first, and point at addresses",
+        );
+        for (n, t, x) in [("name_typos", d.name_typos, d.names), ("loc_typos", d.loc_typos, d.loc_names)] {
+            let (top, k) = typo_index(&(0..x.len()).map(|i| x.get(i as u32).to_string()).collect::<Vec<_>>());
+            must(top == t.top && k == t.k, &format!("{n}: same as one built afresh"));
+        }
+        let half = d.ac_max.len() / 2;
+        must(
+            (1..half).all(|i| d.ac_max[i] == d.ac_max[2 * i].max(d.ac_max[2 * i + 1]))
+                && d.ac_ref.len() == d.ac.len()
+                && d.ac.len() <= half,
+            "ac_max: each node is the larger of its two",
+        );
+    }
+    let bad = bad.into_inner();
+    for b in &bad {
+        eprintln!("BROKEN  {b}");
+    }
+    anyhow::ensure!(bad.is_empty(), "{} has {} broken rules", p.display(), bad.len());
+    println!("{}: {} addresses, every rule holds", p.display(), d.addrs.len());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::*;
+    /// Every word of up to five letters from an alphabet of three.
+    fn every_word() -> Vec<String> {
+        let mut o = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..5 {
+            let to = o.len();
+            for i in from..to {
+                for c in ["A", "B", "C"] {
+                    o.push(o[i].clone() + c);
+                }
+            }
+            from = to;
+        }
+        o.sort();
+        o
+    }
+    /// Edit distance written straight from its definition.
+    fn slow(a: &[u8], b: &[u8]) -> usize {
+        let mut t = vec![vec![0; b.len() + 1]; a.len() + 1];
+        for i in 0..=a.len() {
+            for j in 0..=b.len() {
+                t[i][j] = if i == 0 || j == 0 {
+                    i + j
+                } else {
+                    let mut v = (t[i - 1][j] + 1).min(t[i][j - 1] + 1).min(t[i - 1][j - 1] + (a[i - 1] != b[j - 1]) as usize);
+                    if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                        v = v.min(t[i - 2][j - 2] + 1);
+                    }
+                    v
+                };
+            }
+        }
+        t[a.len()][b.len()]
+    }
+    /// For every pair of these words: `edits` is right, and the typo index finds a word exactly when it is one edit away.
+    #[test]
+    fn typos_are_complete() {
+        let w = every_word();
+        let (mut text, mut at) = (vec![], vec![0u32]);
+        for x in &w {
+            text.extend_from_slice(x.as_bytes());
+            at.push(text.len() as u32);
+        }
+        let (top, k) = typo_index(&w);
+        let t = Typos::new(top.leak(), k.leak(), Strs { o: at.leak(), t: text.leak() });
+        let mut got = vec![];
+        for a in &w {
+            t.near(a, &mut got);
+            for (i, b) in w.iter().enumerate() {
+                let n = slow(a.as_bytes(), b.as_bytes());
+                for max in 1..=2 {
+                    assert_eq!(edits(a.as_bytes(), b.as_bytes(), max), n.min(max + 1), "{a} {b} {max}");
+                }
+                assert_eq!(got.contains(&(i as u32)), n == 1, "{a} {b}");
+            }
+        }
+    }
+}

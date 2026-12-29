@@ -145,7 +145,7 @@ fn noise(w: &str) -> bool {
     matches!(w, "THE" | "OF" | "AND" | "IN" | "AT" | "ON" | "FOR" | "A")
 }
 /// Letters without their marks: "Uluṟu Café" is typed as "Uluru Cafe".
-fn plain(s: &str) -> std::borrow::Cow<'_, str> {
+pub fn plain(s: &str) -> std::borrow::Cow<'_, str> {
     if s.is_ascii() {
         return s.into();
     }

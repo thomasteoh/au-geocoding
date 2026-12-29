@@ -40,10 +40,12 @@ All three are returned with HTTP 200.
 |---|---|
 | `exact` | Every supplied component agrees and no other result fits. |
 | `high` | One minor omission or correction, such as a missing street type or a single misspelling. |
-| `medium` | Several corrections, or a conflicting component such as an incorrect postcode. |
+| `medium` | Several corrections, or a conflicting component such as an incorrect postcode, number suffix or street direction. |
 | `low` | The house number or street was not found, or several results fit. |
 
-A house number that does not exist returns the street with `low` confidence. A different house number is never substituted.
+A house number that does not exist returns the street with `low` confidence. A different house number is never substituted. Where only the suffix or the end of a range differs, such as 36Z for 36, the closest address is returned with at most `medium` or `high` confidence, `match.number` is `conflict`, and a note gives both numbers.
+
+A level, lot, unit or other wording that is not part of the result is always listed in `notes`, and prevents `exact`.
 
 <h2 id="match">Match</h2>
 

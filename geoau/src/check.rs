@@ -226,3 +226,94 @@ pub fn sample(e: &Engine, n: usize, show: Option<&str>) -> Result<()> {
     );
     Ok(())
 }
+
+/// Rules that must hold for any address, whatever the scoring does: a difference between the text and the answer
+/// shows in the notes and lowers the confidence, and spelling that carries no meaning changes nothing.
+pub fn contract(e: &Engine, n: usize) -> Result<()> {
+    e.d.warm();
+    let d = &e.d;
+    let mut r = Rng(0x0dd_ba11_5eed_1234);
+    let mut sum: Vec<(&str, u32, Vec<String>)> = vec![];
+    let mut got = 0;
+    while got < n {
+        let i = r.below(d.addrs.len()) as u32;
+        let a = &d.addrs[i as usize];
+        let s = &d.streets[d.street_of(i) as usize];
+        let p = e.address(i).parts;
+        if a.num == 0
+            || a.flags & ALIAS > 0
+            || a.pc == 0
+            || a.retired()
+            || s.typ == 0
+            || s.suffix > 0
+            || p.number.starts_with(|c: char| c.is_alphabetic())
+        {
+            continue;
+        }
+        got += 1;
+        let street = d.houses(d.street_of(i));
+        let (st, tail) = (&p.street, format!("{} {} {}", p.suburb, p.state, p.postcode));
+        let base = format!("{} {st}, {tail}", p.number);
+        let mut rule = |name: &'static str, q: String, ok: &dyn Fn(&Place) -> bool| {
+            let k = sum.iter().position(|x| x.0 == name).unwrap_or_else(|| {
+                sum.push((name, 0, vec![]));
+                sum.len() - 1
+            });
+            sum[k].1 += 1;
+            if let Some(p) = e.search(&q, 1).results.first()
+                && !ok(p)
+            {
+                sum[k].2.push(format!("{q}\n        -> {} [{:?}] {:?}", p.address, p.confidence.unwrap(), p.notes));
+            }
+        };
+        let noted = |p: &Place, s: &str| p.notes.iter().any(|n| n.to_uppercase().contains(&s.to_uppercase()));
+        let unsure = |p: &Place| !sure(p) && !p.notes.is_empty();
+        let hedged = |p: &Place, s: &str| p.confidence != Some(Confidence::Exact) && noted(p, s);
+        rule("a letter no house has", format!("{}Q {st}, {tail}", a.num), &|p| unsure(p) || p.parts.number.contains('Q'));
+        rule("a range that is not there", format!("{}-{} {st}, {tail}", a.num, a.num + 500), &|p| unsure(p));
+        let top = street.iter().map(|x| x.num.max(x.last)).max().unwrap_or(0);
+        rule("a number past the end", format!("{} {st}, {tail}", top + 1000), &|p| unsure(p));
+        rule("a level that is not there", format!("Level 87, {base}"), &|p| hedged(p, "Level 87"));
+        rule("a unit that is not there", format!("Unit 98765, {base}"), &|p| hedged(p, "98765"));
+        rule("a unit and no number", format!("Unit 5 {st}, {tail}"), &|p| unsure(p) || p.parts.number == "5");
+        rule("words before the number", format!("Zzyzx Qwfp, {base}"), &|p| hedged(p, "Zzyzx"));
+        rule("words after the postcode", format!("{base} Zzyzx"), &|p| hedged(p, "Zzyzx") || hedged(p, "Suburb") || !sure(p));
+        let other = if p.state == "WA" { ("VIC", "3000") } else { ("WA", "6000") };
+        rule("another state", format!("{} {st}, {} {}", p.number, p.suburb, other.0), &|q| {
+            !sure(q) && noted(q, "State") || q.parts.state == other.0
+        });
+        rule("a postcode of another state", format!("{} {st}, {} {}", p.number, p.suburb, other.1), &|q| {
+            !sure(q) || q.parts.postcode == other.1
+        });
+        rule("a direction the street does not have", format!("{} {st} South, {tail}", p.number), &|p| {
+            unsure(p) || p.parts.street.contains("South") || p.parts.suburb.contains("South") || noted(p, "Official")
+        });
+        if !p.lot.is_empty() {
+            rule("a lot", format!("Lot {} {st}, {tail}", p.lot), &|q| q.parts.lot == p.lot && q.parts.street == p.street);
+        }
+        let same = |q: &Place, w: &Place| q.address == w.address && q.confidence == w.confidence;
+        if let Some(w) = e.search(&base, 1).results.first() {
+            for (name, q) in [
+                ("upper case", base.to_uppercase()),
+                ("lower case", base.to_lowercase()),
+                ("no commas", base.replace(',', "")),
+                ("extra spaces", format!("  {}  ", base.replace(' ', "   "))),
+                ("Australia at the end", format!("{base}, Australia")),
+                ("a full stop", format!("{base}.")),
+            ] {
+                rule(name, q, &|p| same(p, w));
+            }
+        }
+        rule("the official address", base.clone(), &|q| sure(q) && q.parts.street == p.street && q.parts.suburb == p.suburb);
+    }
+    let mut bad = 0;
+    for (name, n, v) in &sum {
+        println!("{:>7} of {n}  {name}", n - v.len() as u32);
+        bad += v.len();
+        v.iter().take(3).for_each(|x| println!("      {x}"));
+    }
+    let all: u32 = sum.iter().map(|x| x.1).sum();
+    println!("{bad} of {all} broke a rule");
+    anyhow::ensure!((bad as f64) < all as f64 * 0.0005, "more than 1 in 2,000 broke a rule");
+    Ok(())
+}

@@ -47,21 +47,24 @@ scripts/new-release.sh gnaf.db "path/to/G-NAF/Standard" "G-NAF February 2027"
 
 The script builds the new data file, records changes from the current file, and replaces it. The previous file is retained. The `Standard` folder contains the links between former and current addresses. A server restart is required.
 
+A build stops if addresses lack coordinates. A comparison stops if a state is missing, or loses more than 2% of its addresses; `--force` as the last argument accepts the loss. An interrupted run is completed by running the script again. `geoau verify` checks a data file at any time.
+
 ## Accuracy testing
 
 ```
 geoau report
 geoau check --golden data/golden.tsv
 geoau check --sample 10000
+geoau check --contract 3000
 ```
 
-`report` lists low-confidence searches by frequency, and submitted feedback. `check` measures accuracy against a file of known answers, or against sampled addresses with deliberate errors.
+`report` lists low-confidence searches by frequency, and submitted feedback. `check` measures accuracy against a file of known answers, or against sampled addresses with deliberate errors. `--contract` tests that differences between a query and its result are always reported.
 
 ## Monitoring and backup
 
 | Path | Content |
 |---|---|
 | `/healthz` | Server status and data versions |
-| `/metrics` | Request totals in Prometheus format |
+| `/metrics` | Request totals in Prometheus format. Available from the same machine only. |
 
 `geoau.db` contains the keys and logs and requires backup. The address and landmark files can be rebuilt.

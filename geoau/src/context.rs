@@ -136,6 +136,10 @@ pub fn cues(t: &[String]) -> Vec<Cue> {
         o.push(c);
     }
     o.retain(|c| t[..c.end].iter().any(|w| !filler(w) && !is_corner(w) && !matches!(w.as_str(), "," | "OF")));
+    // Each cue is a search of its own, and real text has one or two.
+    if o.len() > 4 {
+        o.drain(2..o.len() - 2);
+    }
     o
 }
 /// The thing asked for, without the words around it.
@@ -194,7 +198,10 @@ impl Engine {
             let typed = |w: &[String]| self.typed_street(w);
             if let Some((n, typ)) = typed(&w) {
                 let ok = |l: u32| st.is_none_or(|s| s == d.locs[l as usize].state) && pc.is_none_or(|p| self.in_postcode(l, p));
-                take(1.5, self.named(n).filter(|k| k.typ == typ && ok(k.loc)).map(|k| k.street).collect());
+                take(
+                    1.5,
+                    self.named(n).filter(|k| k.typ == typ && ok(k.loc)).map(|k| k.street).filter(|s| !d.houses(*s).is_empty()).collect(),
+                );
             }
             for l in self.suburbs(&w) {
                 let p = l.pen + self.region(l.loc, st, pc, &mut Match::default());
@@ -202,7 +209,15 @@ impl Engine {
                     && p < 6.0
                     && let Some((n, typ)) = typed(&w[..l.start])
                 {
-                    take(p * 0.2, self.keys_named(l.loc, n).iter().filter(|k| k.typ == typ).map(|k| k.street).collect());
+                    take(
+                        p * 0.2,
+                        self.keys_named(l.loc, n)
+                            .iter()
+                            .filter(|k| k.typ == typ)
+                            .map(|k| k.street)
+                            .filter(|s| !d.houses(*s).is_empty())
+                            .collect(),
+                    );
                 }
             }
         }

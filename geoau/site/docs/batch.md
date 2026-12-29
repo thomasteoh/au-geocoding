@@ -16,14 +16,16 @@ Rows are returned in the original order with additional columns. Input columns a
 | Input columns | Handling |
 |---|---|
 | `address` | Used as the query. `q`, `query` and `full address` are equivalent. |
-| `address` with `suburb`, `state` or `postcode` | Joined into one query. |
+| `address` with `suburb`, `state` or `postcode` | Joined into one query. Values that `address` already ends with are not repeated. |
 | `unit`, `number`, `street`, `suburb`, `state`, `postcode` | Used as separate components. `city`, `locality`, `street address` and `address1` are also recognised. |
+
+Columns are separated by commas. UTF-8 and Windows-1252 encodings are accepted.
 
 Added columns: `geoau_status`, `geoau_confidence`, `geoau_address`, `geoau_type`, `geoau_id`, `geoau_lat`, `geoau_lon`, `geoau_accuracy`, `geoau_notes`.
 
 ## JSON
 
-The body is an array. Each item is a string, or an object with the structured fields of [search](/docs/search). An optional `ref` is returned unchanged with the result.
+The body is an array. Each item is a string, or an object with the structured fields of [search](/docs/search). An optional `ref` is returned unchanged with the result. An object with an unknown field is reported as an invalid row.
 
 ```
 curl -H "Authorization: Bearer YOUR_KEY" -H "Content-Type: application/json" "https://HOST/v1/batch" \

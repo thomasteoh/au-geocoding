@@ -46,7 +46,7 @@ Pagination is complete when `next` is `null`.
 | `returned` | Previously retired and listed again. |
 | `removed` | Deleted from G-NAF. |
 | `moved` | Coordinates changed by more than one metre. `distance_m` contains the distance. |
-| `edited` | Address text, building name or land parcel changed under the same id. |
+| `edited` | Address text, building name, lot, land parcel, main address or accuracy changed under the same id. |
 
 `before` and `after` contain the values that differ. `recorded_from` is present when the list is incomplete. It names each state whose records begin later than `since`.
 

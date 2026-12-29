@@ -27,6 +27,8 @@ Street addresses for landmarks, and some additional places, come from the source
 
 ## Limitations
 
+- About 120,000 streets have no recorded addresses. They are returned with a note, at the point G-NAF supplies.
+- Lot numbers can repeat within a street. `notes` states how many addresses share the lot, and confidence is at most `medium`.
 - New developments can take one or two releases to appear.
 - PO boxes and delivery point ids are not included.
 - Norfolk, Christmas and Cocos (Keeling) Islands are included under the state `OT`.

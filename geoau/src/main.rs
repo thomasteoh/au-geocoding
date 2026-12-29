@@ -71,6 +71,8 @@ enum Cmd {
         #[arg(long)]
         release: String,
     },
+    /// Check that a data file is whole: sorted, complete, and with no index that points nowhere
+    Verify,
     /// Every landmark as tab-separated text, for scripts/enrich.py
     ListPlaces,
     /// Record what changed between two data files in the history file
@@ -79,6 +81,9 @@ enum Cmd {
         old: PathBuf,
         #[arg(long)]
         new: PathBuf,
+        /// Accept a state losing more than 2% of its addresses
+        #[arg(long)]
+        force: bool,
     },
     /// Answer searches from the command line
     Search {
@@ -95,6 +100,9 @@ enum Cmd {
         /// Print failures of one query style, "sure" for confident mistakes, or "all"
         #[arg(long)]
         show: Option<String>,
+        /// Check the rules every answer must follow, over this many sampled addresses
+        #[arg(long)]
+        contract: Option<usize>,
         /// Write the sampled queries to this file and stop
         #[arg(long)]
         dump: Option<PathBuf>,
@@ -151,7 +159,7 @@ async fn main() -> Result<()> {
         Cmd::Build { from, out, release, links } => {
             let part = out.with_extension("part");
             build::build(&from, links.as_deref(), &part, &release)?;
-            engine(&part)?;
+            file::verify(&part)?;
             std::fs::rename(part, out)?;
             Ok(())
         }
@@ -161,6 +169,7 @@ async fn main() -> Result<()> {
             places::Places::open(&part)?;
             Ok(std::fs::rename(part, out)?)
         }
+        Cmd::Verify => file::verify(&c.data),
         Cmd::ListPlaces => {
             use std::io::Write;
             let p = places::Places::open(&c.places)?;
@@ -181,7 +190,7 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Compare { old, new } => history::compare(&engine(&old)?, &engine(&new)?, &c.history),
+        Cmd::Compare { old, new, force } => history::compare(&engine(&old)?, &engine(&new)?, &c.history, force),
         Cmd::Search { suggest, q } => {
             let e = full(&c.data, &c.places)?;
             for q in q {
@@ -196,10 +205,13 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Check { golden, sample, show, dump } => {
+        Cmd::Check { golden, sample, show, contract, dump } => {
             let e = full(&c.data, &c.places)?;
             if let Some(f) = dump {
                 return check::dump(&e, sample, &f);
+            }
+            if let Some(n) = contract {
+                return check::contract(&e, n);
             }
             match golden {
                 Some(g) => check::golden(&e, &g),
