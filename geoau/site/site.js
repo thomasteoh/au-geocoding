@@ -23,10 +23,10 @@ if (form) {
     else {
       const [a, b] = p.address.split(/, (?=[^,]*$)/), s = el("div", "sign", b ? a : p.address); if (b) s.append(el("small", "", b)); out.append(s);
       const c = el("p", "say"); if (p.confidence) c.append(el("span", "level " + p.confidence, SURE[p.confidence])); if (p.distance_m != null) c.append(`${p.distance_m} m from that point.`); out.append(c);
-      if (p.category) out.append(el("p", "kind", p.category[0].toUpperCase() + p.category.slice(1) + (p.nearest_address ? `. Nearest address: ${p.nearest_address}` : "")));
+      if (p.category) out.append(el("p", "kind", p.category[0].toUpperCase() + p.category.slice(1) + (p.street_address ? `. Street address: ${p.street_address}` : p.nearest_address ? `. Nearest address: ${p.nearest_address}` : "")));
       if (p.match) { const u = el("ul", "how"); for (const [k, v] of Object.entries(p.match)) { const l = el("li"); l.append(el("b", "", k.replace("_", " ")[0].toUpperCase() + k.replace("_", " ").slice(1)), " ", el("span", TONE[v], WORDS[v])); u.append(l); } out.append(u); }
       if (p.notes) { const u = el("ul", "notes"); p.notes.forEach(n => u.append(el("li", "", n))); out.append(u); }
-      const { lat, lon } = p.location, m = el("p", "meta", `${lat.toFixed(6)}, ${lon.toFixed(6)}, ${p.accuracy === "place" ? "from OpenStreetMap" : "placed at the " + p.accuracy}. `), l = el("a", "", "Open a map"); l.href = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=18/${lat}/${lon}`; l.rel = "noopener noreferrer"; m.append(l); out.append(m);
+      const { lat, lon } = p.location, m = el("p", "meta", `${lat.toFixed(6)}, ${lon.toFixed(6)}, ${p.accuracy === "place" ? "from " + (p.source || "OpenStreetMap") : "placed at the " + p.accuracy}. `), l = el("a", "", "Open a map"); l.href = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=18/${lat}/${lon}`; l.rel = "noopener noreferrer"; m.append(l); out.append(m);
     }
     const x = el("details"); x.append(el("summary", "", `See the response (${d.took_ms} ms on the server)`)); const pre = el("pre"); pre.append(el("code", "", JSON.stringify(d, null, 2))); x.append(pre); out.append(x);
   };

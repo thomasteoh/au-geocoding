@@ -912,6 +912,15 @@
      "nearest_address": {
       "type": "string"
      },
+     "street_address": {
+      "type": "string"
+     },
+     "address_source": {
+      "type": "string"
+     },
+     "source": {
+      "type": "string"
+     },
      "osm_id": {
       "type": "string"
      },

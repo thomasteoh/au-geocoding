@@ -18,7 +18,7 @@ Every endpoint describes a place the same way.
 | `former_id` | Set when you searched for an older version of this address. It is the old id. |
 | `replaced_by` | For a retired address looked up by id, the address it became. |
 | `retired` | `true` when no data supplier lists the address any more. Left out otherwise. |
-| `name`, `category`, `nearest_address`, `osm_id` | For [landmarks and businesses](/docs/landmarks). |
+| `name`, `category`, `street_address`, `address_source`, `nearest_address`, `source`, `osm_id` | For [landmarks and businesses](/docs/landmarks). |
 | `bounds` | For suburbs, `[west, south, east, north]` around its addresses. |
 | `distance_m` | For reverse lookups, metres from your point. |
 

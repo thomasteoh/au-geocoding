@@ -20,6 +20,7 @@ s, d = call("/v1/search", suburb="Richmond", state="VIC", postcode="3000"); chec
 s, d = call("/v1/search", q="12 main st"); check("ambiguous", d["status"] == "ambiguous" and len(d["results"]) == 5, d)
 s, d = call("/v1/search", q="9999 George St Sydney"); check("no such number", first(d)["type"] == "street" and first(d)["confidence"] == "low", d)
 s, d = call("/v1/search", q="GAVIC721913225"); check("id as text", first(d)["parts"]["number"] == "36", d)
+s, d = call("/v1/search", q="EB Games Doncaster"); check("street address and source", first(d).get("street_address") == "619 Doncaster Road, Doncaster VIC 3108" and "Overture" in first(d).get("address_source", "") and "osm_id" not in first(d), d)
 s, d = call("/v1/search", q="zzzz qqqq"); check("nothing", s == 200 and d["status"] == "not_found" and d["results"] == [], d)
 s, d = call("/v1/search", q="36 Collins St Melbourne", format="geojson"); check("geojson", d["features"][0]["geometry"]["coordinates"][0] > 100, d)
 for q in ["Unit 3, ", "/", "-", ",", "3/", "LOT", "🏠 12 Smith St", "a" * 299, "' OR 1=1 --", "0", "cnr & st", "and", "1 2 3 4 5 6 7 8 9", "VIC", "The", "unit unit unit"]:

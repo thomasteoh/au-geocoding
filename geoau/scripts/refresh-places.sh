@@ -4,6 +4,7 @@
 #   GEOAU       the program (default: target/release/geoau)
 #   GEOAU_URL   the running server; when set, the geoau user service is restarted and checked,
 #               and the old landmarks are put back if it does not come up
+# Facts from other open data, in enrich.tsv beside them, are laid over the map if that file is there.
 # The current file stays in place unless the new one passes every check.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
@@ -18,7 +19,8 @@ curl -fsSL --retry 3 --retry-delay 20 -R "${newer[@]}" -o "$F" "$U"
 [[ -s "$F" ]] || { echo "No newer map"; exit 0; }
 [[ "$(curl -fsSL --retry 3 "$U.md5" | cut -d' ' -f1)" == "$(md5sum "$F" | cut -d' ' -f1)" ]] || { echo "The download is damaged" >&2; exit 1; }
 
-"$G" --data "$D/geoau.bin" places --from "$F" --out "$N" --release "$(date -u -r "$F" '+%-d %B %Y')"
+extra=(); [[ -f "$D/enrich.tsv" ]] && extra=(--extra "$D/enrich.tsv")
+"$G" --data "$D/geoau.bin" places --from "$F" "${extra[@]}" --out "$N" --release "$(date -u -r "$F" '+%-d %B %Y')"
 if [[ -f "$D/places.bin" ]]; then
   old=$(stat -c %s "$D/places.bin"); new=$(stat -c %s "$N")
   (( new * 10 > old * 9 )) || { echo "The new file is over 10% smaller ($new against $old bytes)" >&2; exit 1; }

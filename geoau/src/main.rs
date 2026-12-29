@@ -63,10 +63,15 @@ enum Cmd {
         from: PathBuf,
         #[arg(long)]
         out: PathBuf,
+        /// Facts from other open data, made by scripts/enrich.py
+        #[arg(long)]
+        extra: Option<PathBuf>,
         /// Shown to users, such as "28 December 2026"
         #[arg(long)]
         release: String,
     },
+    /// Every landmark as tab-separated text, for scripts/enrich.py
+    ListPlaces,
     /// Record what changed between two data files in the history file
     Compare {
         #[arg(long)]
@@ -149,11 +154,31 @@ async fn main() -> Result<()> {
             std::fs::rename(part, out)?;
             Ok(())
         }
-        Cmd::Places { from, out, release } => {
+        Cmd::Places { from, out, extra, release } => {
             let part = out.with_extension("part");
-            places::build(&engine(&c.data)?, &from, &part, &release)?;
+            places::build(&engine(&c.data)?, &from, extra.as_deref(), &part, &release)?;
             places::Places::open(&part)?;
             Ok(std::fs::rename(part, out)?)
+        }
+        Cmd::ListPlaces => {
+            use std::io::Write;
+            let p = places::Places::open(&c.places)?;
+            let mut o = std::io::BufWriter::new(std::io::stdout().lock());
+            for (i, s) in p.spots.iter().enumerate() {
+                let (a, by) = p.street_address(i as u32).unwrap_or_default();
+                let (n, k, f) = (p.names.get(s.name), p.kinds.get(s.kind as u32), p.source(i as u32));
+                writeln!(
+                    o,
+                    "{}\t{n}\t{k}\t{}\t{}\t{}\t{}\t{a}\t{by}\t{f}\t{}",
+                    s.osm,
+                    s.lat,
+                    s.lon,
+                    s.reach,
+                    text::STATES[s.state as usize],
+                    p.subs.get(s.suburb)
+                )?;
+            }
+            Ok(())
         }
         Cmd::Compare { old, new } => history::compare(&engine(&old)?, &engine(&new)?, &c.history),
         Cmd::Search { suggest, q } => {

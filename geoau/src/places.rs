@@ -72,6 +72,7 @@ const KINDS: &[Kind] = &[
     ("amenity", "bank", "BANK", "bank", 10),
     ("amenity", "toilets", "TOILETS TOILET", "public toilet", 3),
     ("amenity", "community_centre", "COMMUNITY CENTRE HALL", "community centre", 12),
+    ("amenity", "nursing_home", "AGED CARE NURSING HOME", "aged care home", 12),
     ("amenity", "marketplace", "MARKET", "market", 28),
     ("amenity", "", "", "", 6),
     ("shop", "mall", "SHOPPING CENTRE MALL PLAZA SHOPS", "shopping centre", 38),
@@ -203,6 +204,10 @@ pub fn words(s: &str) -> Vec<String> {
 }
 
 struct Found {
+    /// Its own street address as mapped: number and street.
+    addr: Option<String>,
+    /// Where it came from: an index into the sources, 0 for the map.
+    src: u8,
     osm: u64,
     kind: Kind,
     label: String,
@@ -253,6 +258,10 @@ fn describe<'a>(osm: u64, tags: impl Iterator<Item = (&'a str, &'a str)>, at: im
     if kind.3 == "train station" && !first.to_lowercase().contains("station") {
         names.push(format!("{first} Station"));
     }
+    let addr = g("addr:housenumber").zip(g("addr:street")).map(|(n, s)| {
+        let n = n.split([';', ',']).next().unwrap_or(n);
+        format!("{} {s}", n.rsplit('/').next().unwrap_or(n).trim())
+    });
     let mut rank = kind.4 as u32;
     if g("wikidata").is_some() {
         rank += 18;
@@ -266,13 +275,85 @@ fn describe<'a>(osm: u64, tags: impl Iterator<Item = (&'a str, &'a str)>, at: im
     if g("tourism") == Some("attraction") && kind.0 != "tourism" {
         rank += 10;
     }
-    Some(Found { osm, kind, label, names, rank: rank.min(100) as u8, at: at() })
+    Some(Found { addr, src: 0, osm, kind, label, names, rank: rank.min(100) as u8, at: at() })
 }
 fn e7(v: f64) -> i32 {
     (v * 1e7).round() as i32
 }
 
-pub fn build(e: &Engine, map: &Path, out: &Path, release: &str) -> Result<()> {
+/// Facts gathered once from other open data by `scripts/enrich.py`. They are laid over the map each time it is
+/// refreshed, so a refresh doesn't lose them. Tab-separated lines, best source first for each place:
+/// `s  number  name of source`, `a  map id  name  source  address`, `k  map id  name  tag  value` for a better idea of what
+/// a place is, and `n  name  tag  value  lat  lon  source  address` for a place the map lacks.
+#[derive(Default)]
+struct Extra {
+    sources: Vec<String>,
+    addr: FxHashMap<u64, Vec<(String, u8, String)>>,
+    kind: FxHashMap<u64, (String, Kind)>,
+    new: Vec<Found>,
+}
+impl Extra {
+    fn read(p: &Path) -> Result<Self> {
+        let mut x = Extra { sources: vec!["OpenStreetMap".into()], ..Default::default() };
+        let t = std::fs::read_to_string(p).with_context(|| format!("opening {}", p.display()))?;
+        for (i, l) in t.lines().enumerate() {
+            let f: Vec<&str> = l.split('\t').collect();
+            let src = |s: &str| s.parse::<u8>().ok().filter(|s| *s > 0 && (*s as usize) < x.sources.len());
+            let kind = |k: &str, v: &str| KINDS.iter().find(|x| x.0 == k && (x.1 == v || x.1.is_empty())).filter(|x| x.2 != "-").copied();
+            let ok = match f[..] {
+                ["s", n, name] if n.parse() == Ok(x.sources.len()) => {
+                    x.sources.push(name.into());
+                    Some(())
+                }
+                ["a", id, name, s, a] => {
+                    id.parse().ok().zip(src(s)).map(|(id, s)| x.addr.entry(id).or_default().push((name.into(), s, a.into())))
+                }
+                ["k", id, name, k, v] => id.parse().ok().zip(kind(k, v)).map(|(id, k)| {
+                    x.kind.insert(id, (name.into(), k));
+                }),
+                ["n", name, k, v, la, lo, s, a] => (|| {
+                    let kind = kind(k, v)?;
+                    let (la, lo, src) = (la.parse().ok()?, lo.parse().ok()?, src(s)?);
+                    let osm = (x.new.len() as u64) << 2 | 3;
+                    x.new.push(Found {
+                        addr: Some(a.into()),
+                        src,
+                        osm,
+                        kind,
+                        label: if kind.3.is_empty() { v.replace('_', " ") } else { kind.3.into() },
+                        names: vec![name.into()],
+                        // Behind the same kind of place on the map.
+                        rank: kind.4.saturating_sub(2),
+                        at: Shape::Point(e7(la), e7(lo)),
+                    });
+                    Some(())
+                })(),
+                _ => None,
+            };
+            ok.with_context(|| format!("{} line {}: {l}", p.display(), i + 1))?;
+        }
+        Ok(x)
+    }
+}
+/// The current G-NAF address this text names, if it is close enough to the place to be its own.
+fn settle(e: &Engine, text: &str, la: i32, lo: i32, reach: u16) -> Option<String> {
+    use crate::{reverse::M_PER_UNIT, search::M};
+    let far = |p: &crate::search::Place| {
+        let y = (e7(p.location.lat) - la) as f64;
+        (y.hypot((e7(p.location.lon) - lo) as f64 * (la as f64 / 1e7).to_radians().cos())) * M_PER_UNIT
+    };
+    let good = |p: &crate::search::Place| {
+        p.kind == "address"
+            && !p.retired
+            && p.matched
+                .as_ref()
+                .is_some_and(|m| matches!(m.number, Some(M::Exact | M::InRange)) && matches!(m.street, Some(M::Exact | M::Alias)))
+            && far(p) < 300.0 + 2.0 * reach as f64
+    };
+    e.addresses(text, 3).0.results.into_iter().find(good).map(|p| p.address)
+}
+
+pub fn build(e: &Engine, map: &Path, extra: Option<&Path>, out: &Path, release: &str) -> Result<()> {
     let t0 = std::time::Instant::now();
     let log = |m: String| eprintln!("[{:>5.1}s] {m}", t0.elapsed().as_secs_f32());
     let read = || ElementReader::from_path(map).with_context(|| format!("opening {}", map.display()));
@@ -280,6 +361,8 @@ pub fn build(e: &Engine, map: &Path, out: &Path, release: &str) -> Result<()> {
         a.extend(b);
         a
     };
+    let mut extra =
+        extra.map(Extra::read).transpose()?.unwrap_or_else(|| Extra { sources: vec!["OpenStreetMap".into()], ..Default::default() });
     // Everything with a name and a kind we know, with the shapes still as references.
     let mut found = read()?.par_map_reduce(
         |x| {
@@ -300,6 +383,13 @@ pub fn build(e: &Engine, map: &Path, out: &Path, release: &str) -> Result<()> {
     )?;
     found.sort_by_key(|f| f.osm);
     log(format!("{} named places", found.len()));
+    for f in &mut found {
+        if let Some((_, k)) = extra.kind.get(&f.osm).filter(|k| k.0 == f.names[0]) {
+            f.rank = f.rank.saturating_sub(f.kind.4).saturating_add(k.4).min(100);
+            (f.kind, f.label) = (*k, k.3.into());
+        }
+    }
+    found.append(&mut extra.new);
     let want: FxHashSet<i64> = found.iter().flat_map(|f| if let Shape::Ways(w) = &f.at { &w[..] } else { &[] }).copied().collect();
     let ways: FxHashMap<i64, Vec<i64>> = read()?.par_map_reduce(
         |x| match x {
@@ -361,7 +451,7 @@ pub fn build(e: &Engine, map: &Path, out: &Path, release: &str) -> Result<()> {
         .collect();
     log(format!("{} placed", placed.len()));
     // Which suburb each is in, from the closest address.
-    let mut all: Vec<(Spot, Found, String)> = placed
+    let mut all: Vec<(Spot, Found, String, Option<(String, u8)>)> = placed
         .into_par_iter()
         .filter_map(|(f, la, lo, reach)| {
             let p = e.reverse(la as f64 / 1e7, lo as f64 / 1e7, 1, 100_000.0).pop()?;
@@ -377,21 +467,32 @@ pub fn build(e: &Engine, map: &Path, out: &Path, release: &str) -> Result<()> {
                 rank,
                 ..Default::default()
             };
-            Some((s, f, p.parts.suburb))
+            // Its street address, from the map or else the first other source whose address holds up.
+            let at = format!("{} {} {}", p.parts.suburb, p.parts.state, p.parts.postcode);
+            let own = f.addr.iter().flat_map(|a| if f.src == 0 { vec![format!("{a}, {at}")] } else { vec![a.clone()] }).map(|a| (a, f.src));
+            let other = extra.addr.get(&f.osm).into_iter().flatten().filter(|x| x.0 == f.names[0]).map(|x| (x.2.clone(), x.1));
+            let addr = own.chain(other).find_map(|(a, s)| Some((settle(e, &a, la, lo, reach)?, s)));
+            (f.src == 0 || addr.is_some()).then_some((s, f, p.parts.suburb, addr))
         })
         .collect();
     all.par_sort_by(|a, b| (b.0.rank, a.0.osm).cmp(&(a.0.rank, b.0.osm)));
     // The map often draws one place several times: a point, an outline and each platform.
     let mut seen: FxHashMap<(String, &str), Vec<(i32, i32, u16)>> = FxHashMap::default();
+    let mut named: FxHashMap<String, Vec<(i32, i32, u16)>> = FxHashMap::default();
+    for (s, f, ..) in all.iter().filter(|x| x.1.src == 0) {
+        named.entry(words(&f.names[0]).join(" ")).or_default().push((s.lat, s.lon, s.reach));
+    }
     let before = all.len();
-    all.retain(|(s, f, _)| {
+    all.retain(|(s, f, ..)| {
         let v = seen.entry((words(&f.names[0]).join(" "), f.kind.2.split(' ').next().unwrap_or(""))).or_default();
         let near = |x: &(i32, i32, u16)| {
             let y = (x.0 - s.lat) as f64 * crate::reverse::M_PER_UNIT;
             let z = (x.1 - s.lon) as f64 * crate::reverse::M_PER_UNIT * 0.8;
             y.hypot(z) < 120.0 + x.2 as f64 + if f.kind.4 >= 30 { 250.0 } else { 0.0 }
         };
-        let dup = v.iter().any(near);
+        // Another source may call a mapped cafe a restaurant.
+        let twin = f.src > 0 && named.get(&words(&f.names[0]).join(" ")).is_some_and(|v| v.iter().any(|x| near(&(x.0, x.1, x.2 + 180))));
+        let dup = twin || v.iter().any(near);
         v.push((s.lat, s.lon, s.reach));
         !dup
     });
@@ -399,9 +500,13 @@ pub fn build(e: &Engine, map: &Path, out: &Path, release: &str) -> Result<()> {
 
     let (mut names, mut subs, mut kinds, mut vocab) = (Pool::with_empty(), Pool::with_empty(), Pool::with_empty(), Pool::with_empty());
     let mut kind_words: Vec<Vec<u32>> = vec![vec![]];
+    let (mut addrs, mut addr, mut from, mut whence) = (Pool::with_empty(), vec![], vec![], vec![]);
     let (mut spots, mut rows, mut post, mut ac) = (vec![], vec![], Vec::<(u32, u32)>::new(), Vec::<(String, u32, u32)>::new());
-    for (mut s, f, sub) in all {
+    for (mut s, f, sub, street) in all {
         let n = spots.len() as u32;
+        whence.push(f.src);
+        from.push(street.as_ref().map_or(0, |x| x.1));
+        addr.push(street.map_or(0, |x| addrs.id(&x.0)));
         s.name = names.id(&f.names[0]);
         s.suburb = subs.id(&sub);
         s.kind = kinds.id(&f.label) as u16;
@@ -450,6 +555,11 @@ pub fn build(e: &Engine, map: &Path, out: &Path, release: &str) -> Result<()> {
     let mut w = Writer::new(out)?;
     w.put("spots", &spots)?;
     w.put("rows", &rows)?;
+    w.put("addr", &addr)?;
+    w.put("addr_from", &from)?;
+    w.put("from", &whence)?;
+    w.strs("addrs", &addrs.v)?;
+    w.strs("sources", &extra.sources)?;
     w.put("post", &post.iter().map(|p| p.1).collect::<Vec<_>>())?;
     w.put("post_at", &at)?;
     for (n, v) in [("names", &names.v), ("subs", &subs.v), ("kinds", &kinds.v), ("vocab", &vocab)] {
@@ -463,12 +573,22 @@ pub fn build(e: &Engine, map: &Path, out: &Path, release: &str) -> Result<()> {
     w.put("ac_rank", &ac.iter().map(|a| a.2).collect::<Vec<_>>())?;
     w.strs("meta", &[release.to_string()])?;
     w.finish()?;
+    for (i, s) in extra.sources.iter().enumerate() {
+        let n = |v: &[u8]| v.iter().zip(&addr).filter(|x| *x.0 as usize == i && (*x.1 > 0 || i > 0)).count();
+        log(format!("{s}: {} street addresses, {} places added", n(&from), if i > 0 { n(&whence) } else { 0 }));
+    }
     log(format!("{} places, {} names, {} words, {} MB", spots.len(), rows.len(), vocab.len(), std::fs::metadata(out)?.len() / 1_000_000));
     Ok(())
 }
 
 pub struct Places {
     pub spots: &'static [Spot],
+    /// Street addresses, and which source gave the address and the place itself.
+    addr: &'static [u32],
+    addr_from: &'static [u8],
+    from: &'static [u8],
+    addrs: Strs,
+    sources: Strs,
     rows: &'static [Row],
     post: &'static [u32],
     post_at: &'static [u32],
@@ -502,6 +622,11 @@ impl Places {
         let vocab = s.strs("vocab")?;
         Ok(Self {
             spots: s.get("spots")?,
+            addr: s.get("addr")?,
+            addr_from: s.get("addr_from")?,
+            from: s.get("from")?,
+            addrs: s.strs("addrs")?,
+            sources: s.strs("sources")?,
             rows: s.get("rows")?,
             post: s.get("post")?,
             post_at: s.get("post_at")?,
@@ -515,6 +640,14 @@ impl Places {
             ac_rank: s.get("ac_rank")?,
             meta: s.strs("meta")?,
         })
+    }
+    /// The street address of a place, and who says so.
+    pub fn street_address(&self, i: u32) -> Option<(&'static str, &'static str)> {
+        let a = self.addr[i as usize];
+        (a > 0).then(|| (self.addrs.get(a), self.sources.get(self.addr_from[i as usize] as u32)))
+    }
+    pub fn source(&self, i: u32) -> &'static str {
+        self.sources.get(self.from[i as usize] as u32)
     }
     /// Reads the parts every search touches.
     pub fn warm(&self) {

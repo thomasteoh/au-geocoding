@@ -262,8 +262,12 @@ impl Engine {
         p.address = format!("{name}, {}", self.line(&p.parts));
         p.name = Some(name);
         p.category = Some(kind.into());
+        if let Some((a, by)) = pl.street_address(i) {
+            (p.street_address, p.address_source) = (Some(a.into()), Some(by.into()));
+        }
+        p.source = Some(pl.source(i).into());
         p.nearest_address = self.reverse(p.location.lat, p.location.lon, 1, 200.0 + s.reach as f64).pop().map(|a| a.address);
-        p.osm_id = Some(format!("{}/{}", ["node", "way", "relation"][(s.osm & 3) as usize], s.osm >> 2));
+        p.osm_id = (s.osm & 3 < 3).then(|| format!("{}/{}", ["node", "way", "relation"][(s.osm & 3) as usize], s.osm >> 2));
         p
     }
 }
