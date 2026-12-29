@@ -10,6 +10,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// Every transaction takes the write lock when it begins. One that reads before
+// it writes, as most here do, otherwise fails at once with SQLITE_BUSY when
+// another writer commits in between; busy_timeout does not apply to that.
+//
 // Open opens (creating if needed) the SQLite file at path with WAL, a busy
 // timeout and foreign keys on.
 func Open(path string) (*sql.DB, error) {
@@ -21,7 +25,7 @@ func Open(path string) (*sql.DB, error) {
 	if strings.Contains(dsn, "?") {
 		sep = "&"
 	}
-	dsn += sep + "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)"
+	dsn += sep + "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

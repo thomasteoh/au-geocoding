@@ -88,11 +88,19 @@ type fakeResolver struct {
 	// the request's Limit, so tests can see the geocoder trim them.
 	n         int
 	lastLimit atomic.Int64
+	delay     time.Duration // how long each resolve takes
 }
 
 func (f *fakeResolver) Resolve(ctx context.Context, req contract.ResolveRequest) (contract.ResolveResponse, error) {
 	f.calls.Add(1)
 	f.lastLimit.Store(int64(req.Limit))
+	if f.delay > 0 {
+		select {
+		case <-time.After(f.delay):
+		case <-ctx.Done():
+			return contract.ResolveResponse{}, ctx.Err()
+		}
+	}
 	if f.err != nil {
 		return contract.ResolveResponse{}, f.err
 	}

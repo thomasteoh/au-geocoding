@@ -13,7 +13,8 @@ SQLite dataset. This is the self-host release (Step 4).
 - `POST /reverse` — nearest addresses to a point, distance-ranked, expanding bbox.
 - `POST /suggest` — keystroke autocomplete (Step 7 / S-13). Prefix-matches the
   `suggest_idx` FTS5 street+locality index; self-disambiguating entries with
-  resolvable handles. Built by `auplaces-suggest`.
+  resolvable handles. Built by `auplaces-suggest`; without that index it
+  answers 503.
 - `POST /locality` — boundary containment (geopoly) for a point.
 - `POST /resolve` — the split-service contract endpoint. Structured resolution
   request (kind, generate/score tokens, anchor, within, limit) dispatched by
@@ -35,10 +36,24 @@ read-only at runtime — only the loader writes (INV-4, D-019).
 ```
 go build -o auplaces-server ./cmd/server
 go build -o auplaces-load ./cmd/buildaddr
+go build -o auplaces-suggest ./cmd/buildsuggest
 ```
+
+Run `buildsuggest -db ...` after `buildaddr`, or on an existing dataset. It adds
+the autocomplete index, the index for a street and number with no suburb, and
+`addr_range`, the addresses that cover several numbers (10-14). `verify` refuses
+a dataset without them.
 
 The server is a single static binary (CGO-free, `modernc.org/sqlite`). It embeds
 the demo UI and docs.
+
+## What matched
+
+An address candidate carries `match`, which says how each part of the query
+compares: `exact`, `near` (a close spelling), `range` (number 12 in 10-14) or
+`none`. Use it, not `match_score`, to decide whether to accept an answer. A house
+number that does not exist is answered at the street (`precision: street`,
+`match.number: none`), never as another number on it.
 
 ## Aliases, levels and postcodes
 

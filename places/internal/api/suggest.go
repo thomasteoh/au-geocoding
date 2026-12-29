@@ -102,7 +102,13 @@ func SuggestHandler(p *DBProvider) http.HandlerFunc {
 		}
 		// INV-1 (PR-7.5): the prefix is never logged, never a metric label,
 		// never cached. Only the suggestion count is recorded.
-		resp := Suggest(r.Context(), p.Get(), req)
+		resp, err := Suggest(r.Context(), p.Get(), req)
+		if err != nil {
+			// Never an empty 200: a dataset built without suggest_idx looked
+			// like a prefix that matches nothing.
+			writeJSONError(w, http.StatusServiceUnavailable, "suggest unavailable")
+			return
+		}
 		// Echo the contract version so the caller can verify which wire
 		// format it got (UX review finding #3).
 		w.Header().Set(contractVersionHeader, contractVersion)
@@ -115,13 +121,13 @@ func SuggestHandler(p *DBProvider) http.HandlerFunc {
 // with the FTS5 prefix index; the whole query is AND'd across tokens so
 // "station brighton" returns STATION in BRIGHTON, not STATION in any locality
 // and BRIGHTON in any state.
-func Suggest(ctx context.Context, db *sql.DB, req SuggestRequest) SuggestResponse {
+func Suggest(ctx context.Context, db *sql.DB, req SuggestRequest) (SuggestResponse, error) {
 	// Tokenise the prefix. Suggest is keystroke-driven: split on whitespace,
 	// upper-case (the index stores upper), and require >=2 chars (prefix index
 	// covers 2+). A single token is a street/locality prefix.
 	fields := strings.Fields(req.Prefix)
 	if len(fields) == 0 {
-		return SuggestResponse{}
+		return SuggestResponse{}, nil
 	}
 	var phrases []string
 	for _, f := range fields {
@@ -136,7 +142,7 @@ func Suggest(ctx context.Context, db *sql.DB, req SuggestRequest) SuggestRespons
 		phrases = append(phrases, `"`+strings.ReplaceAll(f, `"`, `""`)+`"*`)
 	}
 	if len(phrases) == 0 {
-		return SuggestResponse{}
+		return SuggestResponse{}, nil
 	}
 	match := strings.Join(phrases, " AND ")
 
@@ -153,7 +159,7 @@ func Suggest(ctx context.Context, db *sql.DB, req SuggestRequest) SuggestRespons
 		WHERE suggest_idx MATCH ?
 		LIMIT `+strconv.Itoa(limit+1), match)
 	if err != nil {
-		return SuggestResponse{}
+		return SuggestResponse{}, err
 	}
 	defer rows.Close()
 
@@ -162,7 +168,7 @@ func Suggest(ctx context.Context, db *sql.DB, req SuggestRequest) SuggestRespons
 		var s Suggestion
 		var slPID, locPID, name, typ, loc, post, state string
 		if err := rows.Scan(&slPID, &locPID, &name, &typ, &loc, &post, &state); err != nil {
-			return SuggestResponse{}
+			return SuggestResponse{}, err
 		}
 		s = Suggestion{
 			StreetLocalityPID: slPID, LocalityPID: locPID,
@@ -196,5 +202,5 @@ func Suggest(ctx context.Context, db *sql.DB, req SuggestRequest) SuggestRespons
 		}
 		resp.Suggestions = append(resp.Suggestions, s)
 	}
-	return resp
+	return resp, rows.Err()
 }

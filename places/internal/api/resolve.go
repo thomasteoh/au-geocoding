@@ -181,8 +181,14 @@ func resolveAddress(ctx context.Context, db *sql.DB, req contract.ResolveRequest
 	if outOfScope(sets, state, qm.Field("postcode"), qm.Field("locality_name")) {
 		return contract.ResolveResponse{}, &resolveError{errOutOfScope}
 	}
-	// From here state is the one that decides between same-named localities.
+	// From here state is the one that decides between same-named localities, and
+	// asked the one a candidate is compared with (Candidate.Match): the named
+	// state, even when the postcode overrules it.
+	asked := match.StateAbbr(state)
 	state = sets.fuzzy.StateOf(state, qm.Field("postcode"), qm.Field("locality_name"))
+	if asked == "" {
+		asked = state
+	}
 	// A postal box with no street address beside it has no G-NAF row: answer
 	// at the locality or postcode it is addressed to, marked as a postal box.
 	number := qm.Field("street_number")
@@ -205,9 +211,25 @@ func resolveAddress(ctx context.Context, db *sql.DB, req contract.ResolveRequest
 	// No street number, or no street: answer at street, locality or postcode
 	// precision, or not at all.
 	if number == "" || qm.Field("street_name") == "" {
-		return resolveCoarse(ctx, db, sets, qm, state, limit)
+		resp, err := resolveCoarse(ctx, db, sets, qm, state, limit)
+		for _, c := range resp.Candidates {
+			if c.Match != nil && asked != state && c.Match.State == contract.MatchExact {
+				c.Match.State = contract.MatchNone
+			}
+		}
+		return resp, err
 	}
-	cands, _ := match.Generate(ctx, db, qm, sets.fuzzy, generateCap)
+	// A street and number with no known suburb ("12 Main St") has its own
+	// lookup: the trigram index would read every address on every Main St.
+	var cands []match.Candidate
+	if broad := sets.fuzzy.BroadStreet(qm); broad != "" {
+		cands, err = match.GenerateBroad(ctx, db, qm, broad, state, generateCap)
+	} else {
+		cands, err = match.Generate(ctx, db, qm, sets.fuzzy, generateCap)
+	}
+	if err != nil {
+		return contract.ResolveResponse{}, err
+	}
 
 	resp := contract.ResolveResponse{GeneratedCount: len(cands)}
 	if len(cands) == 0 {
@@ -220,7 +242,7 @@ func resolveAddress(ctx context.Context, db *sql.DB, req contract.ResolveRequest
 		if match.Unrelated(qm, c) {
 			continue
 		}
-		sc := match.Score(qm, c)
+		sc := match.Score(qm, asAsked(qm, c))
 		// The state was only a hint or a postcode, so Score has not seen it:
 		// a row in another state must not tie with the same address in this one.
 		if state != "" && c.State != state && qm.Field("state") == "" {
@@ -232,11 +254,28 @@ func resolveAddress(ctx context.Context, db *sql.DB, req contract.ResolveRequest
 		return resp, &resolveError{errNoCandidates}
 	}
 	sortScored(scored)
+	scored, streets, err := honestNumbers(ctx, db, qm, scored, asked, state, limit)
+	if err != nil {
+		return contract.ResolveResponse{}, err
+	}
+	if len(streets) > 0 {
+		resp.Candidates = streets
+		resp.TotalMatched = len(streets)
+		if len(streets) > limit {
+			resp.Truncated = true
+			resp.Candidates = streets[:limit]
+		}
+		resp.DatasetVersion = datasetVersion(ctx, db)
+		return resp, nil
+	}
+	if len(scored) == 0 {
+		return resp, &resolveError{errNoCandidates}
+	}
+	resp.TotalMatched = len(scored)
 	if len(scored) > limit {
 		resp.Truncated = true
 		scored = scored[:limit]
 	}
-	resp.TotalMatched = len(cands)
 
 	// G-NAF quality columns (confidence, geocode reliability) live in the
 	// address table but not in the match Candidate — one batched query.
@@ -255,10 +294,97 @@ func resolveAddress(ctx context.Context, db *sql.DB, req contract.ResolveRequest
 			GnafConfidence:     q.confidence,
 			GeocodeReliability: q.reliability,
 			MatchScore:         sc.s,
+			Match:              match.Detail(qm, c, asked),
 		})
 	}
 	resp.DatasetVersion = datasetVersion(ctx, db)
 	return resp, nil
+}
+
+// asAsked is row as Score should see it: an address whose range covers the
+// number asked for is at that number.
+func asAsked(q match.Query, row match.Candidate) match.Candidate {
+	if row.NumberLast != "" {
+		row.StreetNumber = q.Field("street_number")
+	}
+	return row
+}
+
+// honestNumbers keeps only the addresses at the house (or lot) number asked
+// for. Another number on the right street scores nearly as well as the right
+// one would, so it must not be returned as if it were the answer. When the best
+// row has the wrong number, the answer is an address whose range covers the
+// number, or else the street itself; a row on some other street, or in another
+// suburb or state, is no answer at all. scored is best first.
+func honestNumbers(ctx context.Context, db *sql.DB, q match.Query, scored []scoredCandidate, asked, state string, limit int) ([]scoredCandidate, []contract.Candidate, error) {
+	var kept []scoredCandidate
+	var streets []contract.Candidate
+	seen := map[string]bool{}
+	for _, sc := range scored {
+		d := match.Detail(q, sc.c, asked)
+		if d.Number != contract.MatchNone {
+			// Once the best answer is a street, addresses further down are at
+			// the right number of a worse street.
+			if len(streets) == 0 {
+				kept = append(kept, sc)
+			}
+			continue
+		}
+		if len(kept) > 0 || len(streets) > limit || d.Street == contract.MatchNone || state != "" && sc.c.State != state ||
+			d.Locality == contract.MatchNone && d.Postcode != contract.MatchExact {
+			continue
+		}
+		key := strings.Join([]string{sc.c.StreetName, sc.c.StreetType, sc.c.Locality, sc.c.State}, "|")
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if len(streets) == 0 && sc.c.PID != "" {
+			in, err := match.InRange(ctx, db, q, sc.c.StreetName, sc.c.Locality, sc.c.State, limit+1)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, c := range in {
+				kept = append(kept, scoredCandidate{c: c, s: match.Score(q, asAsked(q, c))})
+			}
+			if len(kept) > 0 {
+				sortScored(kept)
+				continue
+			}
+		}
+		c, err := streetCentre(ctx, db, q, sc.c, asked)
+		if err != nil {
+			return nil, nil, err
+		}
+		streets = append(streets, c)
+	}
+	return kept, streets, nil
+}
+
+// streetCentre answers at the centre of row's street, for a number that is not
+// on it.
+func streetCentre(ctx context.Context, db *sql.DB, q match.Query, row match.Candidate, asked string) (contract.Candidate, error) {
+	row.StreetNumber, row.LotNumber, row.FlatNumber, row.LevelNumber = "", "", "", ""
+	if row.PID != "" { // a row from GenerateBroad with no PID is a centre already
+		err := db.QueryRowContext(ctx, `SELECT AVG(latitude), AVG(longitude) FROM address
+			WHERE street_name = ? AND state = ? AND locality_name = ? AND COALESCE(street_type, '') = ?`,
+			row.StreetName, row.State, row.Locality, row.StreetType).Scan(&row.Lat, &row.Lon)
+		if err != nil {
+			return contract.Candidate{}, err
+		}
+	}
+	full := strings.TrimSpace(row.StreetName + " " + row.StreetType)
+	return contract.Candidate{
+		ID:                 contract.CandidateID{Source: "gnaf", PID: "street:" + full + "|" + row.Locality},
+		Kind:               contract.KindAddress,
+		Precision:          contract.PrecisionStreet,
+		Point:              contract.Point{Lat: row.Lat, Lon: row.Lon},
+		Source:             "gnaf",
+		Text:               full + ", " + placeText(row.Locality, row.State, row.Postcode),
+		GeocodeReliability: reliabilityStreet,
+		MatchScore:         match.Score(q, row),
+		Match:              match.Detail(q, row, asked),
+	}, nil
 }
 
 // resolvePOI resolves a POI request (rung 4). The contract carries the POI name
@@ -448,13 +574,14 @@ func componentTokens(c contract.AddressComponents) (reliable, sc, fields []strin
 		sc = append(sc, v)
 		fields = append(fields, field)
 	}
-	add(c.StreetNumber, "street_number")
+	// "10-12" and "15A" read as 10 and 15, as in free text.
+	add(leadingDigits(c.StreetNumber), "street_number")
 	add(leadingDigits(c.Unit), "flat_number")
 	add(leadingDigits(c.Lot), "lot_number")
 	add(c.StreetName, "street_name")
 	add(c.StreetType, "street_type")
 	add(c.Locality, "locality_name")
-	add(c.State, "state")
+	add(match.StateAbbr(c.State), "state")
 	add(c.Postcode, "postcode")
 
 	seen := map[string]bool{}
@@ -498,6 +625,9 @@ func contractText(gen, score []string) string {
 // formatCandidateText builds the display address text for a candidate. A unit
 // row reads "2/36 COLLINS STREET", a lot "LOT 14 OLD SYDNEY ROAD".
 func formatCandidateText(c match.Candidate) string {
+	if c.NumberLast != "" {
+		c.StreetNumber += "-" + c.NumberLast
+	}
 	parts := []string{}
 	switch {
 	case c.FlatNumber != "" && c.StreetNumber != "":

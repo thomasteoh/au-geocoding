@@ -32,6 +32,7 @@ type Candidate struct {
 	LotNumber      string
 	LevelNumber    string // "" for an address with no level
 	StreetNumber   string
+	NumberLast     string // the last number of a range (10-14); set only by range lookups
 	StreetName     string
 	StreetType     string
 	Locality       string

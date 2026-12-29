@@ -61,13 +61,13 @@ func main() {
 	// 2. FTS5 integrity-check over each trigram table. The FTS5 integrity-check
 	// is invoked as INSERT INTO tbl(tbl) VALUES('integrity-check'), where tbl
 	// is the table name used as a column.
-	for _, tbl := range []string{"addr_trgm", "poi_trgm"} {
+	for _, tbl := range []string{"addr_trgm", "poi_trgm", "suggest_idx"} {
 		// Check the table exists first.
 		var exists string
 		if err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, tbl).Scan(&exists); err != nil {
-			// POIs come from a separate loader, so a build in progress has no
-			// poi_trgm yet; a dataset to serve must.
-			ok := *partial && tbl == "poi_trgm"
+			// POIs and the lookup tables come from separate tools, so a build
+			// in progress may lack them; a dataset to serve must not.
+			ok := *partial && tbl != "addr_trgm"
 			report.add("fts5_integrity_"+tbl, ok, fmt.Sprintf("absent (not loaded): %v", err))
 			if !ok {
 				report.OK = false
@@ -129,6 +129,17 @@ func main() {
 		lo, hi := int64(float64(want)*0.95), int64(float64(want)*1.05)
 		ok := n >= lo && n <= hi
 		report.add(fmt.Sprintf("rowcount_%s", tbl), ok, fmt.Sprintf("rows=%d want=%d (tol ±5%%)", n, want))
+		if !ok {
+			report.OK = false
+		}
+	}
+	// The lookup tables buildsuggest makes. Without them the server still
+	// answers, only wrongly: no suggestions, no number ranges.
+	for _, tbl := range []string{"suggest_idx", "addr_range"} {
+		var n int64
+		err := db.QueryRow(`SELECT count(*) FROM ` + tbl).Scan(&n)
+		ok := err == nil && n > 0 || *partial
+		report.add("lookup_"+tbl, ok, fmt.Sprintf("rows=%d err=%v (built by buildsuggest)", n, err))
 		if !ok {
 			report.OK = false
 		}
