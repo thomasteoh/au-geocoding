@@ -1,0 +1,879 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "geoau",
+  "version": "1.0.0",
+  "description": "Australian address search."
+ },
+ "servers": [
+  {
+   "url": "/"
+  }
+ ],
+ "security": [
+  {
+   "bearer": []
+  },
+  {
+   "header": []
+  }
+ ],
+ "paths": {
+  "/v1/search": {
+   "get": {
+    "operationId": "search",
+    "summary": "Find an address, street, suburb, postcode or intersection",
+    "parameters": [
+     {
+      "name": "q",
+      "in": "query",
+      "required": false,
+      "description": "The whole address as text",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "unit",
+      "in": "query",
+      "required": false,
+      "description": "Used in place of q",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "number",
+      "in": "query",
+      "required": false,
+      "description": "Used in place of q",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "street",
+      "in": "query",
+      "required": false,
+      "description": "Used in place of q",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "suburb",
+      "in": "query",
+      "required": false,
+      "description": "Used in place of q",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "state",
+      "in": "query",
+      "required": false,
+      "description": "Used in place of q",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "postcode",
+      "in": "query",
+      "required": false,
+      "description": "Used in place of q",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "description": "Most results, 1 to 20",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 20,
+       "default": 5
+      }
+     },
+     {
+      "name": "format",
+      "in": "query",
+      "required": false,
+      "description": "json or geojson",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "json",
+        "geojson"
+       ],
+       "default": "json"
+      }
+     },
+     {
+      "name": "log",
+      "in": "query",
+      "required": false,
+      "description": "false keeps this query out of the difficult search log",
+      "schema": {
+       "type": "boolean",
+       "default": true
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Matches, best first",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Answer"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/suggest": {
+   "get": {
+    "operationId": "suggest",
+    "summary": "Autocomplete",
+    "parameters": [
+     {
+      "name": "q",
+      "in": "query",
+      "required": true,
+      "description": "Text typed so far",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "description": "Most results, 1 to 20",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 20,
+       "default": 6
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Suggestions",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Suggestions"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/reverse": {
+   "get": {
+    "operationId": "reverse",
+    "summary": "Nearest addresses to a point",
+    "parameters": [
+     {
+      "name": "lat",
+      "in": "query",
+      "required": true,
+      "description": "Latitude",
+      "schema": {
+       "type": "number"
+      }
+     },
+     {
+      "name": "lon",
+      "in": "query",
+      "required": true,
+      "description": "Longitude",
+      "schema": {
+       "type": "number"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "description": "Most results, 1 to 50",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 50,
+       "default": 1
+      }
+     },
+     {
+      "name": "radius",
+      "in": "query",
+      "required": false,
+      "description": "Metres",
+      "schema": {
+       "type": "number",
+       "minimum": 1,
+       "maximum": 100000,
+       "default": 1000
+      }
+     },
+     {
+      "name": "format",
+      "in": "query",
+      "required": false,
+      "description": "json or geojson",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "json",
+        "geojson"
+       ],
+       "default": "json"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Nearest first",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Nearby"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/address/{id}": {
+   "get": {
+    "operationId": "address",
+    "summary": "One address by G-NAF id",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "description": "G-NAF id",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The address",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Place"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/suburbs": {
+   "get": {
+    "operationId": "suburbs",
+    "summary": "Suburbs by name or postcode",
+    "parameters": [
+     {
+      "name": "q",
+      "in": "query",
+      "required": true,
+      "description": "Name, start of a name, or postcode",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "state",
+      "in": "query",
+      "required": false,
+      "description": "Only this state",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "description": "Most results, 1 to 500",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 500,
+       "default": 50
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Suburb and postcode pairs",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Suburbs"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/batch": {
+   "post": {
+    "operationId": "batch",
+    "summary": "Find many addresses",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "array",
+        "items": {
+         "oneOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "q": {
+             "type": "string"
+            },
+            "unit": {
+             "type": "string"
+            },
+            "number": {
+             "type": "string"
+            },
+            "street": {
+             "type": "string"
+            },
+            "suburb": {
+             "type": "string"
+            },
+            "state": {
+             "type": "string"
+            },
+            "postcode": {
+             "type": "string"
+            },
+            "ref": {}
+           }
+          }
+         ]
+        }
+       }
+      },
+      "text/csv": {
+       "schema": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Results in the order sent. A CSV request returns CSV.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Batch"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/feedback": {
+   "post": {
+    "operationId": "feedback",
+    "summary": "Report a wrong answer",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "query",
+         "expected"
+        ],
+        "properties": {
+         "query": {
+          "type": "string"
+         },
+         "expected": {
+          "type": "string"
+         },
+         "comment": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "Received"
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "securitySchemes": {
+   "bearer": {
+    "type": "http",
+    "scheme": "bearer"
+   },
+   "header": {
+    "type": "apiKey",
+    "in": "header",
+    "name": "X-API-Key"
+   }
+  },
+  "schemas": {
+   "Place": {
+    "type": "object",
+    "required": [
+     "type",
+     "address",
+     "location",
+     "accuracy",
+     "parts"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "type": {
+      "type": "string",
+      "enum": [
+       "address",
+       "street",
+       "suburb",
+       "postcode",
+       "intersection"
+      ]
+     },
+     "address": {
+      "type": "string"
+     },
+     "location": {
+      "type": "object",
+      "required": [
+       "lat",
+       "lon"
+      ],
+      "properties": {
+       "lat": {
+        "type": "number"
+       },
+       "lon": {
+        "type": "number"
+       }
+      }
+     },
+     "accuracy": {
+      "type": "string",
+      "enum": [
+       "building",
+       "property",
+       "frontage",
+       "estimated",
+       "street",
+       "suburb",
+       "postcode",
+       "unknown"
+      ]
+     },
+     "confidence": {
+      "type": "string",
+      "enum": [
+       "exact",
+       "high",
+       "medium",
+       "low"
+      ]
+     },
+     "match": {
+      "type": "object",
+      "properties": {
+       "unit": {
+        "type": "string",
+        "enum": [
+         "exact",
+         "alias",
+         "corrected",
+         "in_range",
+         "inferred",
+         "not_found",
+         "conflict"
+        ]
+       },
+       "number": {
+        "type": "string",
+        "enum": [
+         "exact",
+         "alias",
+         "corrected",
+         "in_range",
+         "inferred",
+         "not_found",
+         "conflict"
+        ]
+       },
+       "street": {
+        "type": "string",
+        "enum": [
+         "exact",
+         "alias",
+         "corrected",
+         "in_range",
+         "inferred",
+         "not_found",
+         "conflict"
+        ]
+       },
+       "street_type": {
+        "type": "string",
+        "enum": [
+         "exact",
+         "alias",
+         "corrected",
+         "in_range",
+         "inferred",
+         "not_found",
+         "conflict"
+        ]
+       },
+       "suburb": {
+        "type": "string",
+        "enum": [
+         "exact",
+         "alias",
+         "corrected",
+         "in_range",
+         "inferred",
+         "not_found",
+         "conflict"
+        ]
+       },
+       "state": {
+        "type": "string",
+        "enum": [
+         "exact",
+         "alias",
+         "corrected",
+         "in_range",
+         "inferred",
+         "not_found",
+         "conflict"
+        ]
+       },
+       "postcode": {
+        "type": "string",
+        "enum": [
+         "exact",
+         "alias",
+         "corrected",
+         "in_range",
+         "inferred",
+         "not_found",
+         "conflict"
+        ]
+       }
+      }
+     },
+     "notes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "parts": {
+      "type": "object",
+      "required": [
+       "state"
+      ],
+      "properties": {
+       "building": {
+        "type": "string"
+       },
+       "unit": {
+        "type": "string"
+       },
+       "level": {
+        "type": "string"
+       },
+       "lot": {
+        "type": "string"
+       },
+       "number": {
+        "type": "string"
+       },
+       "street": {
+        "type": "string"
+       },
+       "suburb": {
+        "type": "string"
+       },
+       "state": {
+        "type": "string"
+       },
+       "postcode": {
+        "type": "string"
+       }
+      }
+     },
+     "parcel": {
+      "type": "string"
+     },
+     "main_address_id": {
+      "type": "string"
+     },
+     "retired": {
+      "type": "boolean",
+      "description": "Present and true when no data supplier lists the address any more"
+     },
+     "bounds": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 4,
+      "maxItems": 4
+     },
+     "distance_m": {
+      "type": "number"
+     }
+    }
+   },
+   "Answer": {
+    "type": "object",
+    "required": [
+     "query",
+     "status",
+     "results"
+    ],
+    "properties": {
+     "query": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "ok",
+       "ambiguous",
+       "not_found"
+      ]
+     },
+     "results": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Place"
+      }
+     },
+     "took_ms": {
+      "type": "number"
+     }
+    }
+   },
+   "Suggestions": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string"
+     },
+     "results": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Place"
+      }
+     },
+     "took_ms": {
+      "type": "number"
+     }
+    }
+   },
+   "Nearby": {
+    "type": "object",
+    "properties": {
+     "status": {
+      "type": "string",
+      "enum": [
+       "ok",
+       "ambiguous",
+       "not_found"
+      ]
+     },
+     "results": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Place"
+      }
+     },
+     "took_ms": {
+      "type": "number"
+     }
+    }
+   },
+   "Suburbs": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string"
+     },
+     "results": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Place"
+      }
+     }
+    }
+   },
+   "Batch": {
+    "type": "object",
+    "properties": {
+     "results": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "required": [
+        "status"
+       ],
+       "properties": {
+        "query": {
+         "type": "string"
+        },
+        "status": {
+         "type": "string",
+         "enum": [
+          "ok",
+          "ambiguous",
+          "not_found",
+          "error"
+         ]
+        },
+        "result": {
+         "oneOf": [
+          {
+           "$ref": "#/components/schemas/Place"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "message": {
+         "type": "string"
+        },
+        "ref": {}
+       }
+      }
+     },
+     "took_ms": {
+      "type": "number"
+     }
+    }
+   },
+   "Error": {
+    "type": "object",
+    "properties": {
+     "error": {
+      "type": "object",
+      "properties": {
+       "code": {
+        "type": "string"
+       },
+       "message": {
+        "type": "string"
+       },
+       "docs": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

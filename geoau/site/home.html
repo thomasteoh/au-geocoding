@@ -1,0 +1,21 @@
+<main id="main">
+<section class="find">
+<h1>Find any Australian address</h1>
+<form id="f" role="search" autocomplete="off">
+<label for="q" class="sr">Address, street, suburb or postcode</label>
+<div class="box"><input id="q" name="q" type="text" placeholder="Type an address, spelling mistakes and all" role="combobox" aria-expanded="false" aria-controls="list" aria-autocomplete="list" spellcheck="false" enterkeyhint="search"><button>Search</button></div>
+<ul id="list" role="listbox" aria-label="Suggestions" hidden></ul>
+</form>
+<p class="tries">Try <button type="button">36 colins st melborne</button><button type="button">12 main st</button><button type="button">9999 George St Sydney</button><button type="button">cnr Bourke and Swanston, Melbourne</button><button type="button">-33.8568, 151.2153</button></p>
+<div id="out" aria-live="polite"></div>
+</section>
+<section class="call">
+<div><h2>One call does it</h2><p>Send whatever your users type. geoau searches {{count}} addresses and tells you what it matched, what it changed, and how sure it is.</p><p><a class="go" href="/docs/quickstart">Read the quickstart</a></p></div>
+<div class="code"><pre><code id="curl">curl -H "Authorization: Bearer YOUR_KEY" "https://<span class="host"></span>/v1/search?q=36+colins+st+melborne"</code></pre><button type="button" data-copy="#curl">Copy</button></div>
+</section>
+<section class="three">
+<div><h2>It says when it isn't sure</h2><p>There are many places called 12 Main Street. geoau answers <code>ambiguous</code> and lists them. If a house number doesn't exist, you get the street, marked <code>low</code>, and never a different house.</p></div>
+<div><h2>Whole spreadsheets at once</h2><p>Post a CSV to <a href="/docs/batch"><code>/v1/batch</code></a> and the same file comes back with coordinates, a clean address and a confidence level in new columns.</p></div>
+<div><h2>Keep the results</h2><p>The data is open. Store coordinates in your database and show them on any map. The one limit is <a href="/docs/data">addressing mail</a>.</p></div>
+</section>
+</main>
