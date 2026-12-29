@@ -100,11 +100,19 @@ A set of 500 reference addresses had their street types removed and other damage
 
 ## Landmarks
 
-OpenStreetMap places are in their own file, `places.bin` (55 MB, 446,399 places), so they can be rebuilt weekly without touching addresses, and so the two licences stay apart. Reading the 985 MB Australian extract takes about 20 seconds.
+OpenStreetMap places are in their own file, `places.bin` (74 MB, 525,046 places), so they can be rebuilt weekly without touching addresses, and so the two licences stay apart. Reading the 985 MB Australian extract takes about 20 seconds.
 
 Each name is split into words, and each word lists the names that use it. The words for a place's kind ("station", "supermarket") are indexed with its name. A query is read as a whole name, and as every split into something and where it is. The "where" is itself looked up as a landmark or an address. Penalties are on the address scale, so the better reading wins. Rank comes from the kind of place, its size and whether it has a Wikidata or Wikipedia entry.
 
 `scripts/landmarks.py` runs 84 searches with known answers, and all pass. The list was used for tuning, so expect less on new ones. A typical landmark search took 0.9 ms and 95% took under 6.4 ms. Address accuracy did not change: 99.80% of 120,000 sampled searches.
+
+### Street addresses and extra places
+
+`scripts/enrich.py` ran once over Overture Maps and six government lists. [sources.md](sources.md) has their dates and licences. It gave 81,739 mapped places a street address and added 78,627 places. Another 99,341 addresses come from the map's own tags, which were ignored before.
+
+To test each source, its addresses were compared with ones mappers had entered: Overture 91%, Victorian schools 92%, NSW schools 98%, aged care 93%, NSW liquor 87%, fire, police and ambulance 85%, petrol 91%. The nearest G-NAF address, which was the only answer before, agreed 71% of the time.
+
+Adding these places changed none of 66,837 suburb, street and address searches.
 
 ## Changes over time
 

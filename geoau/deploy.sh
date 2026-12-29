@@ -2,6 +2,7 @@
 # Test, build and deploy geoau to the teoh workspace, served at geoau.teoh.co.
 # Run as claude; uses sudo. Copies the data files only when they have changed.
 # Landmarks refresh themselves on the server each week, so they are copied only the first time, or with --places.
+# A program that changes the layout of places.bin needs --places. To go back, restore both geoau.prev and places.bin.prev.
 # Keys: sudo -u teoh /home/teoh/geoau/geoau --db /home/teoh/geoau/geoau.db key add "Name"
 set -euo pipefail
 
@@ -25,7 +26,7 @@ as_user mkdir -p "$DEST" "$UNIT_DIR"
 put() { as_user tee "$2.new" >/dev/null <"$1"; as_user chmod "$3" "$2.new"; as_user mv "$2.new" "$2"; }
 if as_user test -f "$DEST/geoau"; then as_user cp -p "$DEST/geoau" "$DEST/geoau.prev"; fi
 put "$HERE/target/release/geoau" "$DEST/geoau" 755
-for f in geoau.bin places.bin history.db; do
+for f in geoau.bin places.bin enrich.tsv history.db; do
   if [[ "$f" == places.bin && "${1:-}" != --places ]] && as_user test -f "$DEST/$f"; then continue; fi
   if ! as_user cmp -s - "$DEST/$f" <"$HERE/data/$f"; then
     if as_user test -f "$DEST/$f"; then as_user cp -p --reflink=auto "$DEST/$f" "$DEST/$f.prev"; fi

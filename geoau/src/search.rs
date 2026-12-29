@@ -160,6 +160,14 @@ pub struct Place {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// Its own street address, and whose data says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub street_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address_source: Option<String>,
+    /// Whose data has the place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nearest_address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1308,6 +1316,9 @@ impl Engine {
             former_id: None,
             name: None,
             category: None,
+            street_address: None,
+            address_source: None,
+            source: None,
             nearest_address: None,
             osm_id: None,
         }
