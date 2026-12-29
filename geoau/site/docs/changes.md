@@ -1,8 +1,8 @@
-# Changes over time
+# Address changes
 
-G-NAF comes out every three months. geoau compares each release with the one before it and keeps what changed.
+Each quarterly G-NAF release is compared with the previous release and the differences are recorded.
 
-## One address
+## Address history
 
 `GET /v1/address/{id}/history`
 
@@ -10,46 +10,48 @@ G-NAF comes out every three months. geoau compares each release with the one bef
 curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/address/GAVIC719511637/history"
 ```
 
-| Field | Meaning |
+| Field | Description |
 |---|---|
-| `current` | The address as it is now, or `null` if it's retired and nothing replaced it. |
-| `versions` | Each id the address has had since 2018, oldest first, with its dates and what changed. Empty if it has only had one. |
-| `changes` | What geoau recorded between releases, in the form below. |
-| `recorded_from` | The first release geoau has for that state. It knows of no changes before it, other than those in `versions`. |
+| `current` | Current address, or `null` if it was retired without replacement. |
+| `versions` | Every id assigned to the address since 2018, oldest first, with dates and changes. Empty if there has been only one. |
+| `changes` | Changes recorded between releases, in the format below. |
+| `recorded_from` | First release recorded for the state. Earlier changes appear only in `versions`. |
 
-When an address is renamed or renumbered, G-NAF retires its id and issues a new one. [Search](/docs/search) follows the link: look up the old address and you get the current one, with a note and the old id in `former_id`.
+When an address is renamed or renumbered, G-NAF retires its id and issues a new one. A [search](/docs/search) for the former address returns the current one, with the earlier id in `former_id`.
 
-## Everything since a date
+## Changes since a release
 
 `GET /v1/changes`
 
-Use this to keep a stored list of addresses up to date.
+Lists changes for synchronising stored addresses.
 
-| Parameter | Meaning |
+| Parameter | Description |
 |---|---|
-| `since` | Required. A release such as `2026-08`, or a date. Releases after that month are included. |
-| `state` | One state, such as `VIC`. |
-| `type` | One or more types from the table below, separated by commas. |
-| `limit` | 1 to 1,000. The default is 100. |
-| `after` | The `next` value from the page before. |
+| `since` | Release such as `2026-08`, or a date. Later releases are included. Required. |
+| `state` | State filter, such as `VIC`. |
+| `type` | Comma-separated change types. |
+| `limit` | Results per page, 1 to 1,000. Default 100. |
+| `after` | `next` value from the previous page. |
 
 ```
 curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/changes?since=2026-08&state=VIC&type=retired,moved"
 ```
 
-Keep asking with `after` until `next` is `null`.
+Pagination is complete when `next` is `null`.
 
-| Type | Meaning |
+| Type | Description |
 |---|---|
-| `added` | New in this release. `replaces` holds the old id if it's a new version of an older address. |
-| `retired` | No supplier lists it any more. `replaced_by` holds the new id, if there is one. |
-| `returned` | It was retired and is listed again. |
-| `removed` | The record is gone from G-NAF altogether. |
-| `moved` | Its coordinates shifted by more than a metre. `distance_m` says how far. |
-| `edited` | The address text, building name or land parcel changed under the same id. |
+| `added` | New in the release. `replaces` contains the former id, where applicable. |
+| `retired` | No longer listed by any supplier. `replaced_by` contains the new id, where applicable. |
+| `returned` | Previously retired and listed again. |
+| `removed` | Deleted from G-NAF. |
+| `moved` | Coordinates changed by more than one metre. `distance_m` contains the distance. |
+| `edited` | Address text, building name or land parcel changed under the same id. |
 
-`before` and `after` show what differs. If `recorded_from` appears, the list is incomplete: it names each state whose records start later than your `since`.
+`before` and `after` contain the values that differ. `recorded_from` is present when the list is incomplete. It names each state whose records begin later than `since`.
 
 ## Releases
 
-`GET /v1/releases` lists the releases geoau has compared, with how many changes of each type it found.
+`GET /v1/releases`
+
+Lists the compared releases and the number of changes of each type.

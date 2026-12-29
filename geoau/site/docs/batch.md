@@ -1,39 +1,33 @@
-# Batch and CSV
+# Batch geocoding
 
 `POST /v1/batch`
 
-Finds up to 100,000 addresses in one request.
+Geocodes up to 100,000 rows per request. The maximum request size is 20 MB. `?places=false` restricts matching to addresses and is recommended for lists of street addresses.
 
-## A spreadsheet
-
-Save it as CSV and send the file. The same rows come back in the same order, with new columns on the end.
+## CSV
 
 ```
 curl -H "Authorization: Bearer YOUR_KEY" -H "Content-Type: text/csv" \
   --data-binary @customers.csv "https://HOST/v1/batch" -o located.csv
 ```
 
-geoau reads the header row to find the address.
+Rows are returned in the original order with additional columns. Input columns are identified from the header row.
 
-| Your columns | What happens |
+| Input columns | Handling |
 |---|---|
-| `address` | Used as it is. `q`, `query` and `full address` work too. |
-| `address` with `suburb`, `state` or `postcode` | Joined together. |
-| `unit`, `number`, `street`, `suburb`, `state`, `postcode` | Used as separate parts. `city`, `locality`, `street address` and `address1` are understood. |
+| `address` | Used as the query. `q`, `query` and `full address` are equivalent. |
+| `address` with `suburb`, `state` or `postcode` | Joined into one query. |
+| `unit`, `number`, `street`, `suburb`, `state`, `postcode` | Used as separate components. `city`, `locality`, `street address` and `address1` are also recognised. |
 
-The new columns are `geoau_status`, `geoau_confidence`, `geoau_address`, `geoau_type`, `geoau_id`, `geoau_lat`, `geoau_lon`, `geoau_accuracy` and `geoau_notes`. Filter on `geoau_confidence` to find the rows that need checking.
+Added columns: `geoau_status`, `geoau_confidence`, `geoau_address`, `geoau_type`, `geoau_id`, `geoau_lat`, `geoau_lon`, `geoau_accuracy`, `geoau_notes`.
 
 ## JSON
 
-Send an array. Each item is a string, or an object with the same fields as [search](/docs/search). Add a `ref` of your own and it comes back with the answer.
+The body is an array. Each item is a string, or an object with the structured fields of [search](/docs/search). An optional `ref` is returned unchanged with the result.
 
 ```
 curl -H "Authorization: Bearer YOUR_KEY" -H "Content-Type: application/json" "https://HOST/v1/batch" \
   -d '["36 Collins St Melbourne", {"ref": 7, "street": "10 Smith St", "suburb": "Collingwood"}]'
 ```
 
-Each entry in `results` has a `status` and one `result`. A row geoau can't read gets the status `error` and a `message`, and the other rows carry on.
-
-The largest request is 20 MB.
-
-Add `?places=false` to the URL to match addresses only. Do this when you are cleaning a list of street addresses.
+Each entry in `results` contains a `status` and one `result`. An invalid row has the status `error` and a `message`. Other rows are unaffected.

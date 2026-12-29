@@ -1,6 +1,7 @@
 mod api;
 mod build;
 mod check;
+mod context;
 mod file;
 mod history;
 mod landmarks;

@@ -2,27 +2,30 @@
 
 `GET /v1/suggest`
 
-Suggests complete addresses as someone types. Send the text on each keystroke, after about three letters.
+Returns complete addresses for partial input.
 
-| Parameter | Meaning |
+## Parameters
+
+| Parameter | Description |
 |---|---|
-| `q` | What has been typed so far. |
-| `limit` | The most suggestions, 1 to 20. The default is 6. |
-| `places` | Send `false` to leave out [landmarks and businesses](/docs/landmarks). |
+| `q` | Partial input. Three or more characters are recommended. |
+| `limit` | Maximum suggestions, 1 to 20. Default 6. |
+| `places` | `false` excludes [landmarks and businesses](/docs/landmarks). |
 
 ```
 curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/suggest?q=10+smith+st+coll"
 ```
 
-Each suggestion is a full result, with coordinates and `parts`. You don't need a second call when the user picks one.
+## Behaviour
 
-Once a number is typed, geoau suggests streets that have that number. Streets and suburbs with the most addresses come first.
+- Each suggestion is a full result with coordinates and `parts`. No second request is needed after selection.
+- When the input includes a number, only streets containing that number are suggested.
+- Streets and suburbs with the most addresses are listed first.
+- `confidence` is omitted, because the input is incomplete. Text submitted without selecting a suggestion should be sent to [search](/docs/search).
 
-Suggestions have no `confidence`, because the text isn't finished. If someone ignores the suggestions and submits their own text, send it to [search](/docs/search).
+## Form example
 
-## Add it to a form
-
-Here `/address-suggestions` is a path on your own server that adds your key and passes the request on to `/v1/suggest`. A key in the page itself would be public.
+`/address-suggestions` represents a path on the application's own server that adds the key and forwards the request to `/v1/suggest`.
 
 ```html
 <input id="address" list="found" autocomplete="off">

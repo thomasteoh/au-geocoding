@@ -1,17 +1,30 @@
-# Keys and limits
+# Authentication and limits
 
-Every API call needs a key. There's no set limit on requests, and one batch can hold 100,000 rows.
+API calls require a key, issued by the server operator.
 
-The search box on the home page works without one, up to 1,000 lookups a day from each network. Each pause in typing counts as a lookup.
+## Sending a key
 
-Ask whoever runs this server for a key, then send it as a header.
+| Method | Format |
+|---|---|
+| Bearer token (recommended) | `Authorization: Bearer YOUR_KEY` |
+| Header | `X-API-Key: YOUR_KEY` |
+| Query string | `?key=YOUR_KEY` |
 
 ```
 curl -H "Authorization: Bearer YOUR_KEY" "https://HOST/v1/search?q=36+collins+st+melbourne"
 ```
 
-`X-API-Key: YOUR_KEY` works too, and so does `?key=YOUR_KEY`. A key in a URL ends up in browser history and server logs, so use a header where you can.
-
-Don't put a key in a web page or an app, where anyone can read it. Call geoau from your own server instead.
+Keys sent in the query string are recorded in browser history and server logs. Keys must not be embedded in web pages or client applications. Requests from those should pass through a server that adds the key.
 
 A revoked key stops working within five seconds.
+
+## Limits
+
+| Item | Limit |
+|---|---|
+| Requests with a key | None |
+| Rows per batch | 100,000 |
+| Batch request size | 20 MB |
+| Home page search, without a key | 1,000 lookups per day per network |
+
+Each autocomplete request from the home page counts as one lookup.

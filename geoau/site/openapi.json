@@ -22,7 +22,7 @@
   "/v1/search": {
    "get": {
     "operationId": "search",
-    "summary": "Find an address, street, suburb, postcode or intersection",
+    "summary": "Geocode an address, street, suburb, postcode, intersection or landmark",
     "parameters": [
      {
       "name": "q",
@@ -117,7 +117,7 @@
       "name": "log",
       "in": "query",
       "required": false,
-      "description": "false keeps this query out of the difficult search log",
+      "description": "false excludes the query from the search log",
       "schema": {
        "type": "boolean",
        "default": true
@@ -127,7 +127,7 @@
       "name": "places",
       "in": "query",
       "required": false,
-      "description": "Send false to leave out landmarks and businesses",
+      "description": "false excludes landmarks and businesses",
       "schema": {
        "type": "boolean",
        "default": true
@@ -188,7 +188,7 @@
       "name": "places",
       "in": "query",
       "required": false,
-      "description": "Send false to leave out landmarks and businesses",
+      "description": "false excludes landmarks and businesses",
       "schema": {
        "type": "boolean",
        "default": true
@@ -222,7 +222,7 @@
   "/v1/reverse": {
    "get": {
     "operationId": "reverse",
-    "summary": "Nearest addresses to a point",
+    "summary": "Reverse geocoding",
     "parameters": [
      {
       "name": "lat",
@@ -407,7 +407,7 @@
   "/v1/batch": {
    "post": {
     "operationId": "batch",
-    "summary": "Find many addresses",
+    "summary": "Batch geocoding",
     "requestBody": {
      "required": true,
      "content": {
@@ -484,7 +484,7 @@
       "name": "places",
       "in": "query",
       "required": false,
-      "description": "Send false to leave out landmarks and businesses",
+      "description": "false excludes landmarks and businesses",
       "schema": {
        "type": "boolean",
        "default": true
@@ -496,7 +496,7 @@
   "/v1/feedback": {
    "post": {
     "operationId": "feedback",
-    "summary": "Report a wrong answer",
+    "summary": "Submit feedback on a result",
     "requestBody": {
      "required": true,
      "content": {

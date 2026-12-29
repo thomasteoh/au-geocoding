@@ -8,9 +8,9 @@ use std::collections::HashMap;
 
 macro_rules! docs { ($($slug:literal $title:literal $group:literal),* $(,)?) => { const DOCS: &[(&str, &str, &str, &str)] = &[$(($slug, $title, $group, include_str!(concat!("../site/docs/", $slug, ".md")))),*]; } }
 docs! {
-    "quickstart" "Quickstart" "Start", "results" "Reading a result" "Start", "keys" "Keys and limits" "Start",
-    "search" "Search" "Endpoints", "landmarks" "Landmarks and businesses" "Endpoints", "suggest" "Autocomplete" "Endpoints", "reverse" "Reverse lookup" "Endpoints", "batch" "Batch and CSV" "Endpoints", "suburbs" "Suburbs and postcodes" "Endpoints", "address" "Address by id" "Endpoints", "changes" "Changes over time" "Endpoints", "feedback" "Report a wrong answer" "Endpoints",
-    "moving" "Moving from another service" "Reference", "errors" "Errors" "Reference", "data" "Data and licence" "Reference", "privacy" "What is logged" "Reference", "running" "Running a server" "Reference",
+    "quickstart" "Quickstart" "Start", "results" "Response format" "Start", "keys" "Authentication and limits" "Start",
+    "search" "Search" "Endpoints", "landmarks" "Landmarks and businesses" "Endpoints", "suggest" "Autocomplete" "Endpoints", "reverse" "Reverse geocoding" "Endpoints", "batch" "Batch geocoding" "Endpoints", "suburbs" "Suburbs and postcodes" "Endpoints", "address" "Address by id" "Endpoints", "changes" "Address changes" "Endpoints", "feedback" "Feedback" "Endpoints",
+    "moving" "Migration" "Reference", "errors" "Errors" "Reference", "data" "Data and licence" "Reference", "privacy" "Logging" "Reference", "running" "Server operation" "Reference",
 }
 pub struct Site {
     pages: HashMap<String, String>,
@@ -68,14 +68,7 @@ impl Site {
         }
         match self.pages.get(p) {
             Some(h) => Html(h.clone()).into_response(),
-            None => (
-                StatusCode::NOT_FOUND,
-                Html(self.pages[""].replacen(
-                    "<main",
-                    "<p class=\"missing\">That page does not exist. Here is the search instead.</p><main",
-                    1,
-                )),
-            )
+            None => (StatusCode::NOT_FOUND, Html(self.pages[""].replacen("<main", "<p class=\"missing\">Page not found.</p><main", 1)))
                 .into_response(),
         }
     }

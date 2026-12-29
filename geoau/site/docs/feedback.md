@@ -1,12 +1,18 @@
-# Report a wrong answer
+# Feedback
 
 `POST /v1/feedback`
 
-Tell us what you searched for and what you expected.
+Records an incorrect result for review by the server operator.
+
+| Field | Description |
+|---|---|
+| `query` | The query that was sent. |
+| `expected` | The correct result. |
+| `comment` | Additional information. |
 
 ```
 curl -H "Authorization: Bearer YOUR_KEY" -H "Content-Type: application/json" "https://HOST/v1/feedback" \
-  -d '{"query": "12 smith st foo", "expected": "12 Smith Street, Footscray VIC 3011", "comment": "Locals call it Foo"}'
+  -d '{"query": "12 smith st foo", "expected": "12 Smith Street, Footscray VIC 3011", "comment": "Foo is a local name"}'
 ```
 
-The person running the server reads these beside the [searches geoau had trouble with](/docs/privacy).
+Feedback is retained for 90 days. See [Logging](/docs/privacy).

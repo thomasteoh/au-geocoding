@@ -508,7 +508,7 @@ async fn gate(State(a): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut r: Re
             if site && v.site >= SITE_DAY {
                 Some((
                     86_400u64.saturating_sub(day),
-                    "You've used today's free searches on this site. Use the API with a key, or come back tomorrow.".into(),
+                    "The daily limit for searches without a key has been reached. It resets tomorrow. API requests with a key are not affected.".into(),
                 ))
             } else if v.left < 1.0 {
                 Some((1, format!("Without a key the limit is {PER_SEC} requests a second. Wait a second and retry.")))

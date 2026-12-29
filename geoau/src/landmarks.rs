@@ -1,6 +1,6 @@
 //! Reads a query as a landmark or business: a name ("Sydney Opera House"), or something and where it is
 //! ("coles in tunstall square", "cafe near flinders street station").
-use crate::{places::*, reverse::M_PER_UNIT, search::*, text::*};
+use crate::{context::*, places::*, reverse::M_PER_UNIT, search::*, text::*};
 
 /// A place that answers the query. Lower penalties are better, on the same scale as addresses.
 struct Hit {
@@ -12,34 +12,10 @@ struct Hit {
 }
 /// Words that make "Melbourne Airport" the airport and not the suburb named after it.
 const SITES: &[&str] = &["AIRPORT", "HOSPITAL", "STATION", "UNIVERSITY", "ZOO", "STADIUM"];
-/// Somewhere to look around.
-struct Spot0 {
-    lat: f64,
-    lon: f64,
-    /// Inside this many metres counts as being there.
-    here: f64,
-    /// The furthest to look.
-    reach: f64,
-    pen: f32,
-    name: String,
-    suburb: Option<(String, String)>,
+/// Whether these words could name something to look for.
+fn askable(pl: &Places, w: &[String]) -> bool {
+    !w.is_empty() && !w.iter().all(|x| x.len() < 2) && !w.iter().any(|x| x.len() < 4 && !pl.knows(x))
 }
-const LINKS: &[&[&str]] = &[
-    &["CLOSE", "TO"],
-    &["NEXT", "TO"],
-    &["NEAREST", "TO"],
-    &["NEAR", "TO"],
-    &["NEAR"],
-    &["IN"],
-    &["AT"],
-    &["BY"],
-    &["INSIDE"],
-    &["WITHIN"],
-    &["AROUND"],
-    &["OPPOSITE"],
-    &["ON"],
-    &[","],
-];
 fn unasked(pl: &Places, s: &Spot, w: &[String]) -> bool {
     pl.kinds.get(s.kind as u32) == "train station" && !w.iter().any(|x| x == "STATION" || x == "TRAIN")
 }
@@ -55,8 +31,12 @@ fn metres(m: f64) -> String {
 impl Engine {
     /// The places that fit, if they fit better than `limit_pen`, the best that reading it as an address could do.
     pub fn landmarks(&self, q: &str, limit: usize, limit_pen: f32) -> Option<Answer> {
+        self.landmarks_in(q, limit, limit_pen, 0)
+    }
+    /// `depth` is 1 for the "coles in tunstall square" of "mcdonalds near the coles in tunstall square".
+    pub fn landmarks_in(&self, q: &str, limit: usize, limit_pen: f32, depth: u8) -> Option<Answer> {
         let pl = self.places.as_ref()?;
-        let raw: Vec<String> = tokens(q, true).into_iter().filter(|w| w != "/" && w != "-").take(14).collect();
+        let raw: Vec<String> = tokens(q, true).into_iter().filter(|w| w != "/" && w != "-").take(24).collect();
         let mut hits: Vec<Hit> = vec![];
         let far_down = |s: &Spot| 1.0 - s.rank as f32 / 100.0;
 
@@ -83,18 +63,38 @@ impl Engine {
         }
         // Something, and where it is.
         let n = raw.len();
-        let link = |k: usize| LINKS.iter().find(|l| raw[k..].len() > l.len() && raw[k..].iter().zip(**l).all(|(a, b)| a == b));
-        let linked = (1..n).any(|k| link(k).is_some_and(|l| l[0] != "ON" && l[0] != ","));
-        for k in 1..n {
-            let l = link(k);
-            if linked && l.is_none() {
-                continue;
+        let cue = cues(&raw);
+        // "United Petroleum on Wallace Street": the last "on" with a road after it.
+        let road = || cue.iter().rev().find(|c| c.rel == Rel::On && self.road(&raw[c.from..]).is_some());
+        let clear = cue.iter().find(|c| c.strong).or_else(road);
+        let known = hits.len();
+        if let Some(c) = clear {
+            // A clear cue is taken at its word: "near", "opposite", "corner of".
+            let w = what(&raw[..c.end]);
+            self.beside(pl, w, &raw[c.from..], Some(c.rel), 0.0, depth, &mut hits);
+            // "cafe on Bourke St between Swanston and Elizabeth"
+            if c.rel == Rel::Between
+                && let Some(on) = cue.iter().find(|x| x.rel == Rel::On || x.rel == Rel::In)
+                && on.end < c.end
+                && let Some(b) = self.block(&raw[on.from..])
+            {
+                self.around(pl, what(&raw[..on.end]), &[b], Some(Rel::In), 0.0, &mut hits);
             }
-            let skip = l.map_or(0, |l| l.len());
-            let near = l.is_some_and(|l| matches!(l[0], "NEAR" | "CLOSE" | "NEAREST" | "AROUND" | "BY"));
-            self.beside(pl, &raw[..k], &raw[k + skip..], near, l.is_some(), 0.0, &mut hits);
-            if l.is_none() {
-                self.beside(pl, &raw[k..], &raw[..k], false, false, 1.0, &mut hits);
+            // "McDonald's in Melbourne near Flinders Street Station"
+            if hits.is_empty()
+                && let Some(x) = cue.iter().find(|x| x.end < c.end)
+            {
+                self.beside(pl, what(&raw[..x.end]), &raw[c.from..], Some(c.rel), 1.0, depth, &mut hits);
+            }
+        }
+        if clear.is_none_or(|c| !c.strong && hits.len() == known) {
+            let linked = cue.iter().any(|c| !matches!(c.rel, Rel::On | Rel::Then));
+            for c in &cue {
+                self.beside(pl, what(&raw[..c.end]), &raw[c.from..], Some(c.rel), 0.0, depth, &mut hits);
+            }
+            for k in (1..n.min(14)).filter(|k| !linked && !cue.iter().any(|c| c.end == *k)) {
+                self.beside(pl, &raw[..k], &raw[k..], None, 0.0, depth, &mut hits);
+                self.beside(pl, &raw[k..], &raw[..k], None, 1.0, depth, &mut hits);
             }
         }
         hits.retain(|h| h.pen < limit_pen.min(20.0));
@@ -123,7 +123,7 @@ impl Engine {
             .take(limit)
             .map(|h| {
                 let mut p = self.spot(pl, h.spot);
-                p.confidence = Some(if ambiguous && h.pen < first.pen + 2.5 {
+                p.confidence = Some(if ambiguous {
                     Confidence::Low
                 } else if h.sure && h.pen < 12.0 {
                     Confidence::High
@@ -161,62 +161,60 @@ impl Engine {
         Some(o)
     }
 
-    fn beside(&self, pl: &Places, what: &[String], place: &[String], near: bool, linked: bool, extra: f32, hits: &mut Vec<Hit>) {
+    /// Finds `what` around the places the text in `place` could mean.
+    #[allow(clippy::too_many_arguments)]
+    fn beside(&self, pl: &Places, what: &[String], place: &[String], rel: Option<Rel>, extra: f32, depth: u8, hits: &mut Vec<Hit>) {
         let w = words(&what.join(" "));
-        if w.is_empty() || place.is_empty() || w.iter().all(|x| x.len() < 2) || w.iter().any(|x| x.len() < 4 && !pl.knows(x)) {
+        if place.is_empty() || !askable(pl, &w) {
             return;
         }
-        let text = place.join(" ");
-        let mut at: Vec<Spot0> = vec![];
-        for f in pl.fits(&words(&text), |_| true).iter().filter(|f| !f.kind_only && f.pen < 6.0).take(40) {
+        // Only where a cue says so: every split of a plain name comes through here.
+        let said = !matches!(rel, None | Some(Rel::Then));
+        if said
+            && rel != Some(Rel::Between)
+            && let Some(r) = self.road(place)
+        {
+            self.along(pl, &w, &r, rel, extra, hits);
+            return;
+        }
+        let at = self.anchors(pl, place, rel.unwrap_or(Rel::In), if said { depth } else { 1 });
+        self.around(pl, what, &at, rel, extra, hits);
+    }
+    /// The places on a road, or near it.
+    fn along(&self, pl: &Places, w: &[String], r: &Road, rel: Option<Rel>, extra: f32, hits: &mut Vec<Hit>) {
+        let near = rel == Some(Rel::Near);
+        let on = format!(" {},", r.name);
+        for f in pl.fits(w, |_| true) {
             let s = &pl.spots[f.spot as usize];
-            // "Richmond" the cafe is not what anyone means by "in Richmond".
-            if s.rank < 15 && !near && s.reach < 40 {
+            let Some(d) = r.metres(s) else { continue };
+            let there = pl.street_address(f.spot).is_some_and(|a| a.0.contains(&on));
+            // Its own address on another street beats being close to this one.
+            let d = if there { 0.0 } else { (d - s.reach as f64).max(0.0) + if pl.street_address(f.spot).is_some() { 30.0 } else { 0.0 } };
+            if d > if near { 300.0 } else { 80.0 } {
                 continue;
             }
-            let here = s.reach as f64 + 60.0;
-            at.push(Spot0 {
-                lat: s.lat as f64 / 1e7,
-                lon: s.lon as f64 / 1e7,
-                here,
-                reach: here + if near { 1000.0 } else { 300.0 },
-                pen: f.pen * 0.6 + (1.0 - s.rank as f32 / 100.0) * 5.0,
-                name: pl.names.get(s.name).into(),
-                suburb: None,
+            let known =
+                (1.0 - s.rank as f32 / 100.0) * if f.kind_only { 0.5 } else { 4.0 } + if f.kind_only && rel.is_none() { 2.5 } else { 0.0 };
+            hits.push(Hit {
+                spot: f.spot,
+                pen: 4.5 + extra + f.pen + r.pen + (d / 40.0) as f32 + known,
+                sure: (f.left <= 1 || f.kind_only) && !f.typo && (there || near),
+                typo: f.typo,
+                note: Some(if d < 60.0 { format!("On {}", r.name) } else { format!("{} from {}", metres(d), r.name) }),
             });
         }
-        at.sort_by(|a, b| a.pen.total_cmp(&b.pen));
-        at.truncate(6);
-        let (a, pen) = self.addresses(&text, 5);
-        if pen < 13.5 {
-            let all = a.status == Status::Ambiguous;
-            for (i, p) in a.results.into_iter().take(if all { 5 } else { 1 }).enumerate() {
-                let here = match (p.kind, p.bounds) {
-                    ("suburb", Some([w, s, e, n])) if !is_metro(&p.parts) => ((n - s).max((e - w) * 0.8) * 55_000.0).clamp(1200.0, 6000.0),
-                    ("suburb", _) => 9000.0,
-                    ("postcode", _) => 5000.0,
-                    ("street", _) => 500.0,
-                    _ => 120.0,
-                };
-                at.push(Spot0 {
-                    lat: p.location.lat,
-                    lon: p.location.lon,
-                    here,
-                    reach: here + if near { 1500.0 } else { 300.0 },
-                    pen: pen * 0.6 + i as f32 * 0.4,
-                    suburb: (p.kind == "suburb").then(|| (p.parts.suburb.clone(), p.parts.state.clone())),
-                    name: p.address,
-                });
-            }
-        }
-        if at.is_empty() {
+    }
+    fn around(&self, pl: &Places, what: &[String], at: &[Anchor], rel: Option<Rel>, extra: f32, hits: &mut Vec<Hit>) {
+        let w = words(&what.join(" "));
+        if at.is_empty() || !askable(pl, &w) {
             return;
         }
+        let near = matches!(rel, Some(Rel::Near | Rel::Between));
         let close =
             |s: &Spot| at.iter().any(|c| (c.lat * 1e7 - s.lat as f64).abs() * M_PER_UNIT < c.reach && apart(c.lat, c.lon, s) < c.reach);
         for f in pl.fits(&w, close) {
             let s = &pl.spots[f.spot as usize];
-            for c in &at {
+            for c in at {
                 let d = apart(c.lat, c.lon, s);
                 if d > c.reach {
                     continue;
@@ -227,11 +225,13 @@ impl Engine {
                 };
                 // In a suburb all are equal; around a landmark the closest is wanted.
                 let off = if inside && c.suburb.is_some() { 0.0 } else { (d / c.reach) as f32 * 3.0 + if inside { 0.0 } else { 1.5 } };
-                let known =
-                    (1.0 - s.rank as f32 / 100.0) * if f.kind_only { 0.5 } else { 4.0 } + if f.kind_only && !linked { 2.5 } else { 0.0 };
+                let known = (1.0 - s.rank as f32 / 100.0) * if f.kind_only { 0.5 } else { 4.0 }
+                    + if f.kind_only && rel.is_none() { 2.5 } else { 0.0 };
                 let note = match &c.suburb {
                     Some(_) if inside => None,
+                    _ if c.whole && inside => Some(c.name.clone()),
                     _ if inside && d < c.here && !near => Some(format!("At {}", c.name)),
+                    _ if c.whole => Some(format!("{} from the midpoint", metres(d))),
                     _ => Some(format!("{} from {}", metres(d), c.name)),
                 };
                 hits.push(Hit {

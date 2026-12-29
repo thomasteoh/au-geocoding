@@ -1,6 +1,6 @@
-# Moving from another service
+# Migration
 
-Most code needs two changes, the URL and where it reads the coordinates.
+Field equivalents for other geocoding services. Migration typically requires changes to the request URL and the coordinate fields.
 
 ## Australia Post postcode search
 
@@ -13,7 +13,7 @@ Most code needs two changes, the URL and where it reads the coordinates.
 | `state` | `parts.state` |
 | `latitude`, `longitude` | `location.lat`, `location.lon` |
 
-`results` is always a list, even with one match. geoau has no delivery point ids (DPIDs), and most PO box postcodes are missing.
+`results` is always an array, including for a single match. Delivery point ids (DPIDs) are not available and most PO box postcodes are absent.
 
 ## Google Geocoding
 
@@ -36,4 +36,4 @@ Most code needs two changes, the URL and where it reads the coordinates.
 | `match_code.confidence` | `confidence` |
 | `autocomplete=true` | `/v1/suggest` |
 
-Compare the two services on your own addresses before you switch. A [CSV batch](/docs/batch) of a few hundred rows is enough to see where they differ.
+A [CSV batch](/docs/batch) of several hundred representative addresses can be used to compare results before migration.
