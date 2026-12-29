@@ -13,41 +13,41 @@ XDG="XDG_RUNTIME_DIR=/run/user/$(id -u "$USER_NAME")"
 as_user() { (cd /tmp && sudo -u "$USER_NAME" env "$XDG" "$@"); }
 
 as_user podman image exists "$IMAGE" && [[ "$IMAGE" == localhost/* ]] || as_user podman pull -q "$IMAGE"
-as_user mkdir -p "$DEST/backups" "/home/$USER_NAME/.config/containers/systemd"
-as_user tee "/home/$USER_NAME/.config/containers/systemd/$NAME.container" >/dev/null <<UNIT
+as_user mkdir -p "$DEST/backups" "$UNITS"
+# The units from before there was an image are kept, renamed, in case they are needed again.
+if as_user test -f "$UNITS/$NAME-places.timer"; then
+  as_user systemctl --user disable --now "$NAME-places.timer"
+  for u in "$NAME.service" "$NAME-places.service" "$NAME-places.timer"; do
+    if as_user test -f "$UNITS/$u"; then as_user cp -p "$UNITS/$u" "$UNITS/$u.before-image"; fi
+  done
+  as_user rm -f "$UNITS/$NAME-places.service" "$UNITS/$NAME-places.timer"
+fi
+as_user tee "$UNITS/$NAME.service" >/dev/null <<UNIT
 [Unit]
 Description=Australian address search (geoau.teoh.co)
 After=network-online.target
 
-[Container]
-ContainerName=$NAME
-Image=$IMAGE
-# The proxy is on this machine, so the server listens on this machine's own loopback address.
-Network=host
-UserNS=keep-id:uid=65532,gid=65532
-Volume=$DEST:/data:Z
-ReadOnly=true
-DropCapability=ALL
-NoNewPrivileges=true
-Environment=GEOAU_LISTEN=127.0.0.1:$PORT
-Environment=GEOAU_REFRESH_DAYS=7
-Environment=GEOAU_BACKUP_DIR=/data/backups
-
 [Service]
+Type=notify
+NotifyAccess=all
+Environment=PODMAN_SYSTEMD_UNIT=%n
+# The proxy is on this machine, so the server listens on this machine's own loopback address.
+ExecStart=/usr/bin/podman run --name $NAME --replace --rm -d --cgroups=split --sdnotify=conmon --network host \\
+  --userns keep-id:uid=65532,gid=65532 --read-only --cap-drop all --security-opt no-new-privileges \\
+  -v $DEST:/data:Z -e GEOAU_LISTEN=127.0.0.1:$PORT -e GEOAU_REFRESH_DAYS=7 -e GEOAU_BACKUP_DIR=/data/backups \\
+  $IMAGE
+ExecStop=/usr/bin/podman stop -t 30 -i $NAME
+ExecStopPost=-/usr/bin/podman rm -f -i $NAME
+Delegate=yes
+KillMode=mixed
 Restart=always
 RestartSec=3s
 
 [Install]
 WantedBy=default.target
 UNIT
-# The units from before there was an image would take the place of this one.
-if as_user test -f "$UNITS/$NAME.service"; then
-  as_user systemctl --user disable --now "$NAME.service" "$NAME-places.timer" 2>/dev/null || true
-  for u in "$NAME.service" "$NAME-places.service" "$NAME-places.timer"; do
-    if as_user test -f "$UNITS/$u"; then as_user mv "$UNITS/$u" "$UNITS/$u.before-image"; fi
-  done
-fi
 as_user systemctl --user daemon-reload
+as_user systemctl --user enable "$NAME" 2>/dev/null
 as_user systemctl --user restart "$NAME"
 curl -fsS --retry 30 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$PORT/healthz" 2>/dev/null
 echo; echo "Healthy on :$PORT. Logs: sudo -u $USER_NAME env $XDG journalctl --user -u $NAME -f"
