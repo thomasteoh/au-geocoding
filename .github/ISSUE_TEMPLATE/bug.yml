@@ -1,0 +1,15 @@
+name: Bug
+description: Something fails or behaves differently from the documentation
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes: { label: What happened, description: Include the command or request, and the error or log lines. Remove API keys. }
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes: { label: What was expected }
+  - type: input
+    id: version
+    attributes: { label: Version and platform, placeholder: "v1.1.0, amd64, Docker 29" }
+    validations: { required: true }

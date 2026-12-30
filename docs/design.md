@@ -69,7 +69,7 @@ Mapping costs almost nothing. The operating system can drop pages under pressure
 
 ## Results
 
-| | Older system | geoau |
+| | Previous Go services | geoau |
 |---|---|---|
 | Data on disk | 13.1 GB | 1.1 GB |
 | Current addresses | 15.98 million | 15.98 million |
@@ -78,7 +78,7 @@ Mapping costs almost nothing. The operating system can drop pages under pressure
 | Search time, p50 and p99 | 101 and 1,176 ms | 0.6 and 1.4 ms |
 | Right within 50 m, same 1,012 queries | 94.6% | 98.6% |
 
-The older system leaves out the 1.06 million addresses G-NAF has retired. geoau finds them and marks them as retired.
+The previous services left out the 1.06 million addresses G-NAF has retired. geoau finds them and marks them as retired.
 
 `geoau check --sample 10000` ran 120,000 searches in 12 styles, including misspellings, missing parts and wrong postcodes. The first answer was right for 99.83%. One answer was marked `exact` or `high` and was wrong, where the misspelling made another real street name.
 
@@ -117,7 +117,7 @@ In the code, `Match::differs` records a difference together with the best confid
 
 The image holds one program on a base with no shell. Data is in one folder outside it, so a new program and new data never depend on each other.
 
-- **The source is read as published.** `src/gnaf.rs` reads the G-NAF zip without unpacking it, and finds columns by name. The result was byte for byte the same as the file built through the older system's 12 GB SQLite copy, and took 68 seconds instead of about 150.
+- **The source is read as published.** `src/gnaf.rs` reads the G-NAF zip without unpacking it, and finds columns by name. The result was byte for byte the same as the file built through the previous services' 12 GB SQLite copy, and took 68 seconds instead of about 150.
 - **The server reloads itself.** It looks at the data files every 5 seconds. When they change it opens the new ones, and only if that works does it finish its current requests and start again in the same process. The listening socket stays open, so callers wait and are not refused. Under load, 14,305 searches across a reload all succeeded, and the slowest took 2.2 seconds. A damaged file is logged and ignored.
 - **Loading is safe to stop.** New files are built under other names. Once they are complete, `hydrate.ready` is written, and the next run finishes the move if this one doesn't.
 - **A backup ends with its manifest.** One that was cut short has none, and is refused. SQLite makes the database copies, so a backup is consistent while the server writes.

@@ -1,16 +1,14 @@
-name: geoau
+name: CI
 
-# Tests every change. A change on main publishes ghcr.io/<repo>/geoau:edge, and a tag such as v1.2.0 publishes
+# Tests every change. A change on main publishes ghcr.io/thomasteoh/geoau:edge, and a tag such as v1.2.0 publishes
 # :v1.2.0 and :latest. The image holds the program only; no data is downloaded, built or published here.
 # Each processor type is built on its own kind of runner, so nothing is emulated. Actions are pinned by commit.
 
 on:
   pull_request:
-    paths: ["geoau/**", ".github/workflows/geoau.yml"]
   push:
     branches: [main]
     tags: ["v*"]
-    paths: ["geoau/**", ".github/workflows/geoau.yml"]
 
 permissions:
   contents: read
@@ -22,7 +20,6 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    defaults: { run: { working-directory: geoau } }
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with: { fetch-depth: 0 }
@@ -31,12 +28,19 @@ jobs:
         run: |
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main"; exit 1; }
+      - name: The version is the same everywhere, and matches the tag
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          grep -q "\"version\": \"$v\"" site/openapi.json || { echo "site/openapi.json is not $v"; exit 1; }
+          grep -q "^## $v" CHANGELOG.md || { echo "CHANGELOG.md has no $v"; exit 1; }
+          [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" = "v$v" ] || { echo "Cargo.toml is $v, the tag is $GITHUB_REF_NAME"; exit 1; }
       - name: No data in the repository
         run: |
           ! git ls-files -z | grep -zE '\.(bin|db|pbf|zip|psv|tar)$|(^|/)(data|backups)/|enrich\.tsv$' | tr '\0' '\n' | grep .
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      # The same version as the Dockerfile.
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy && rustup default 1.100.1
       - run: cargo fmt --check
-      - run: cargo clippy --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
   image:
@@ -56,7 +60,7 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
       - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435
       - name: Build
-        run: docker buildx build --load -t geoau:test geoau
+        run: docker buildx build --load -t geoau:test .
       - name: Check that it starts, and says that it has no data
         run: |
           # Docker refuses names of a single letter.
@@ -78,7 +82,7 @@ jobs:
           docker buildx build --platform linux/${{ matrix.arch }} --sbom=true --push \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            -t "ghcr.io/${GITHUB_REPOSITORY,,}/geoau:sha-$GITHUB_SHA-${{ matrix.arch }}" geoau
+            -t "ghcr.io/${GITHUB_REPOSITORY,,}:sha-$GITHUB_SHA-${{ matrix.arch }}" .
 
   publish:
     needs: image
@@ -95,6 +99,6 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Name both builds as one image
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}/geoau"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
           if [ "$GITHUB_REF_TYPE" = tag ]; then tags=(-t "$image:$GITHUB_REF_NAME" -t "$image:latest"); else tags=(-t "$image:edge"); fi
           docker buildx imagetools create "${tags[@]}" "$image:sha-$GITHUB_SHA-amd64" "$image:sha-$GITHUB_SHA-arm64"

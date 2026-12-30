@@ -1,43 +1,43 @@
 #!/usr/bin/env bash
-# Run a published geoau image as the teoh user, behind geoau.teoh.co: ./deploy.sh [tag, default latest]
-# The data is in /home/teoh/geoau and is never touched here: see site/docs/running.md for loading and backups.
-# To go back a version, run it with the older tag. While the package is private, teoh needs `podman login ghcr.io` once.
-# Keys: sudo -iu teoh podman exec geoau geoau key add "Name"
+# Runs a published image as a systemd user service with rootless Podman: deploy/podman.sh [TAG, default latest]
+#
+#   GEOAU_USER    account that runs it (default: the current user; another account needs sudo)
+#   GEOAU_PORT    port on 127.0.0.1 (default 8080). An HTTPS proxy on the same machine goes in front.
+#   GEOAU_FOLDER  data folder (default ~/geoau of that account). Its contents are never changed here.
+#   GEOAU_IMAGE   whole image name, in place of ghcr.io/thomasteoh/geoau:TAG
+#
+# To go back a version, run it with the older tag. The account needs `loginctl enable-linger` to start at boot.
+# Loading data, keys and backups: site/docs/running.md.
 set -euo pipefail
 
-USER_NAME="teoh"; NAME="geoau"; PORT="53070"
-IMAGE="${GEOAU_IMAGE:-ghcr.io/thomasteoh/au-geocoding/geoau:${1:-latest}}"
-DEST="/home/$USER_NAME/$NAME"
-UNITS="/home/$USER_NAME/.config/systemd/user"
-XDG="XDG_RUNTIME_DIR=/run/user/$(id -u "$USER_NAME")"
-as_user() { (cd /tmp && sudo -u "$USER_NAME" env "$XDG" "$@"); }
+who=${GEOAU_USER:-$(id -un)}
+port=${GEOAU_PORT:-8080}
+image=${GEOAU_IMAGE:-ghcr.io/thomasteoh/geoau:${1:-latest}}
+home=$(getent passwd "$who" | cut -d: -f6)
+folder=${GEOAU_FOLDER:-$home/geoau}
+units=$home/.config/systemd/user
+run=XDG_RUNTIME_DIR=/run/user/$(id -u "$who")
+as_user() {
+  if [[ $who == "$(id -un)" ]]; then env "$run" "$@"; else (cd / && sudo -u "$who" env "$run" "$@"); fi
+}
 
-as_user podman image exists "$IMAGE" && [[ "$IMAGE" == localhost/* ]] || as_user podman pull -q "$IMAGE"
-as_user mkdir -p "$DEST/backups" "$UNITS"
-# The units from before there was an image are kept, renamed, in case they are needed again.
-if as_user test -f "$UNITS/$NAME-places.timer"; then
-  as_user systemctl --user disable --now "$NAME-places.timer"
-  for u in "$NAME.service" "$NAME-places.service" "$NAME-places.timer"; do
-    if as_user test -f "$UNITS/$u"; then as_user cp -p "$UNITS/$u" "$UNITS/$u.before-image"; fi
-  done
-  as_user rm -f "$UNITS/$NAME-places.service" "$UNITS/$NAME-places.timer"
-fi
-as_user tee "$UNITS/$NAME.service" >/dev/null <<UNIT
+[[ $image == localhost/* ]] || as_user podman pull -q "$image"
+as_user mkdir -p "$folder/backups" "$units"
+as_user tee "$units/geoau.service" >/dev/null <<UNIT
 [Unit]
-Description=Australian address search (geoau.teoh.co)
+Description=geoau, Australian address search
 After=network-online.target
 
 [Service]
 Type=notify
 NotifyAccess=all
 Environment=PODMAN_SYSTEMD_UNIT=%n
-# The proxy is on this machine, so the server listens on this machine's own loopback address.
-ExecStart=/usr/bin/podman run --name $NAME --replace --rm -d --cgroups=split --sdnotify=conmon --network host \\
+ExecStart=/usr/bin/podman run --name geoau --replace --rm -d --cgroups=split --sdnotify=conmon --network host \\
   --userns keep-id:uid=65532,gid=65532 --read-only --cap-drop all --security-opt no-new-privileges \\
-  -v $DEST:/data:Z -e GEOAU_LISTEN=127.0.0.1:$PORT -e GEOAU_REFRESH_DAYS=7 -e GEOAU_BACKUP_DIR=/data/backups \\
-  $IMAGE
-ExecStop=/usr/bin/podman stop -t 30 -i $NAME
-ExecStopPost=-/usr/bin/podman rm -f -i $NAME
+  -v $folder:/data:Z -e GEOAU_LISTEN=127.0.0.1:$port -e GEOAU_REFRESH_DAYS=7 -e GEOAU_BACKUP_DIR=/data/backups \\
+  $image
+ExecStop=/usr/bin/podman stop -t 30 -i geoau
+ExecStopPost=-/usr/bin/podman rm -f -i geoau
 Delegate=yes
 KillMode=mixed
 Restart=always
@@ -47,7 +47,12 @@ RestartSec=3s
 WantedBy=default.target
 UNIT
 as_user systemctl --user daemon-reload
-as_user systemctl --user enable "$NAME" 2>/dev/null
-as_user systemctl --user restart "$NAME"
-curl -fsS --retry 30 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$PORT/healthz" 2>/dev/null
-echo; echo "Healthy on :$PORT. Logs: sudo -u $USER_NAME env $XDG journalctl --user -u $NAME -f"
+as_user systemctl --user enable geoau 2>/dev/null
+as_user systemctl --user restart geoau
+# Without data the server answers 503, which still means that it runs.
+for _ in $(seq 30); do
+  if body=$(curl -s "http://127.0.0.1:$port/healthz"); then echo "$body"; exit 0; fi
+  sleep 1
+done
+echo "geoau did not start. Its log: journalctl --user -u geoau, as $who" >&2
+exit 1

@@ -302,8 +302,8 @@ fn postal(t: &[String]) -> usize {
     }
     0
 }
-fn corner_word(w: &String) -> bool {
-    matches!(w.as_str(), "THE" | "CNR" | "CRN" | "CORNER" | "OF" | "INTERSECTION" | "JUNCTION" | "BETWEEN")
+fn corner_word(w: &str) -> bool {
+    matches!(w, "THE" | "CNR" | "CRN" | "CORNER" | "OF" | "INTERSECTION" | "JUNCTION" | "BETWEEN")
 }
 fn opens(t: &[String], i: usize) -> bool {
     t.get(i).is_some_and(|w| {
@@ -1819,7 +1819,7 @@ impl Engine {
     }
     fn corner(&self, t: &[String], wide: bool) -> Option<Place> {
         let mut i = 0;
-        while t.get(i).is_some_and(corner_word) {
+        while t.get(i).is_some_and(|w| corner_word(w)) {
             i += 1;
         }
         let k = i + t[i..].iter().position(|w| w == "AND" || w == "/")?;

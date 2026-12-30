@@ -1,8 +1,14 @@
 target/
-/data/
+.claude/
+
+# Data and backups are never part of the repository.
+data/
 /backups/
+*.bin
+*.db
+*.db-shm
+*.db-wal
+*.pbf
 *.tar
 *.zip
-*.pbf
-*.db
 enrich.tsv

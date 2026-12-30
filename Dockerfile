@@ -1,5 +1,5 @@
 # The program only. Data lives in the volume at /data: see site/docs/running.md.
-#   docker build -t geoau geoau/
+#   docker build -t geoau .
 # Base images are pinned by multi-arch digest. To update one: docker buildx imagetools inspect <image>:<tag>
 FROM docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
 WORKDIR /src

@@ -3,7 +3,7 @@
 geoau is distributed as a container image containing one program. All data is held in one folder, `/data`, which is not part of the image. No database server is required.
 
 ```
-ghcr.io/thomasteoh/au-geocoding/geoau
+ghcr.io/thomasteoh/geoau
 ```
 
 | Tag | Content |

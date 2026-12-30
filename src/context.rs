@@ -308,7 +308,7 @@ impl Engine {
             at.extend(self.between(pl, place, depth));
             return at;
         }
-        let crossing = place.iter().any(joins).then(|| self.corners(place, true)).unwrap_or_default();
+        let crossing = if place.iter().any(joins) { self.corners(place, true) } else { Default::default() };
         if crossing.is_empty() {
             for f in pl.fits(&words(&text), |_| true).iter().filter(|f| !f.kind_only && f.pen < 6.0).take(40) {
                 let s = &pl.spots[f.spot as usize];

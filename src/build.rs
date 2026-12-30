@@ -422,17 +422,17 @@ pub fn build(g: &Release, out: &Path, release: &str) -> Result<()> {
         a.clear();
         o.clear();
     };
-    for i in 0..streets.len() {
+    for (i, x) in streets.iter_mut().enumerate() {
         let a = at;
         while at < rows.len() && rows[at].0 == i as u32 {
             at += 1;
         }
-        let l = streets[i].loc;
+        let l = x.loc;
         if l != cur {
             close(cur, &mut lla, &mut llo, &mut locs);
             cur = l;
         }
-        streets[i].first = a as u32;
+        x.first = a as u32;
         if a == at {
             continue;
         }
@@ -453,7 +453,6 @@ pub fn build(g: &Release, out: &Path, release: &str) -> Result<()> {
             let (x, y) = (median(&mut la), median(&mut ln));
             rows[a..at].iter().min_by_key(|r| (r.3.lat as i64 - x as i64).pow(2) + (r.3.lon as i64 - y as i64).pow(2)).unwrap().3
         };
-        let x = &mut streets[i];
         x.lat = mid.lat;
         x.lon = mid.lon;
         x.pc = pc.into_iter().max_by_key(|p| (p.1, p.0)).unwrap().0;
