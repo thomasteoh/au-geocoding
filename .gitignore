@@ -1,20 +1,8 @@
-# Licensed datasets (D-018) and runtime state never enter the repo.
-**/data/
+target/
+/data/
+/backups/
+*.tar
+*.zip
+*.pbf
 *.db
-*.db-wal
-*.db-shm
-*.log
-
-# Compiled binaries. CI and Docker build these from source.
-/places/gen
-/places/server
-/places/loadoscdiff
-/places/buildsuggest
-/places/loadreal
-/places/loadboundary
-/places/verify
-/places/bin/
-/geocoding/augeo
-/geocoding/keygen
-/geocoding/mockplaces
-.claude/
+enrich.tsv
