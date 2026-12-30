@@ -36,3 +36,12 @@ The last three are too old to say a place still exists, so they only add address
 | Victorian courts, ACT schools | From 2014 and 2017 |
 | Geoscience Australia railway stations, WA fire and emergency stations | No addresses |
 | Queensland, SA and data.gov.au portals | Blocked or failed when tried, so not assessed |
+
+## Past releases
+
+`past.db` holds changes only, made once from these on 30 December 2026.
+
+| Source | Used for | Published | Licence |
+|---|---|---|---|
+| [gnaf-loader copies of G-NAF](https://github.com/minus34/gnaf-loader) | Address changes, May 2021 to November 2026 | Quarterly. November 2022 has no copy in a usable form, so August 2022 is compared with February 2023 | G-NAF end user licence agreement |
+| [Geofabrik's map of Australia](https://download.geofabrik.de/australia-oceania/) | Landmark changes, 2014 to 2026 | Each 1 January, and 27 and 28 December 2026 | ODbL 1.0 |

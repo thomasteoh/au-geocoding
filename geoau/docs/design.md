@@ -159,4 +159,11 @@ Adding these places changed none of 66,837 suburb, street and address searches.
 
 `geoau compare` joins two data files by id and writes the differences to `history.db`. Comparing Victoria, August to November 2026, took 5 seconds. Its counts of added (20,969) and retired (4,651) addresses match a separate SQL comparison of the source tables.
 
+`past.db` holds the same for the releases before geoau existed. `scripts/past.py` fetches each past release, keeps only what differs from the one before, and `geoau past` loads it: 21 comparisons, 5.1 million changes, 1.2 GB with landmarks. It never changes afterwards, so the daily backups leave it out. The API reads both files as one.
+
+- **The copies are sound.** For 532,339 current addresses the copy gives the position within 10 cm and the same accuracy and parcel in every case, and the same text in all but 25, which differ in postcode.
+- **A past address is the current one with every later change undone.** Checked against the real releases of May 2021, February 2023 and February 2024: all 11,783 sampled addresses had the right text and parcel, and none of 707 later ones was listed.
+- **Landmarks** are matched by OpenStreetMap id, or by name within 150 m when they have been drawn again. A shift counts as a move from 50 m plus half the size of the place.
+- **Recheck** looks for a retired address by its text when G-NAF gives no link to the new id.
+
 G-NAF's ADDRESS_FEATURE files link 234,684 ids into 115,993 addresses, going back to 2018. They are built into the data file, so a search for an old name or number answers with the current address.

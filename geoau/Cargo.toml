@@ -12,6 +12,7 @@ axum = "0.8"
 bytemuck = { version = "1", features = ["derive"] }
 clap = { version = "4", features = ["derive", "env"] }
 csv = "1"
+flate2 = "1.2.0"
 libc = "0.2.192"
 md-5 = "0.10"
 memmap2 = "0.9"

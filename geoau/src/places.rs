@@ -624,6 +624,7 @@ pub struct Places {
     ac_rank: &'static [u32],
     /// The date of the map.
     pub meta: Strs,
+    by_osm: std::sync::OnceLock<Vec<u32>>,
 }
 /// One place that fits the words, and how badly.
 #[derive(Clone, Copy, Debug)]
@@ -661,12 +662,21 @@ impl Places {
             ac_ref: s.get("ac_ref")?,
             ac_rank: s.get("ac_rank")?,
             meta: s.strs("meta")?,
+            by_osm: Default::default(),
         })
     }
     /// The street address of a place, and who says so.
     pub fn street_address(&self, i: u32) -> Option<(&'static str, &'static str)> {
         let a = self.addr[i as usize];
         (a > 0).then(|| (self.addrs.get(a), self.sources.get(self.addr_from[i as usize] as u32)))
+    }
+    pub fn by_osm(&self, osm: u64) -> Option<u32> {
+        let v = self.by_osm.get_or_init(|| {
+            let mut v: Vec<u32> = (0..self.spots.len() as u32).collect();
+            v.sort_unstable_by_key(|i| self.spots[*i as usize].osm);
+            v
+        });
+        v.binary_search_by_key(&osm, |i| self.spots[*i as usize].osm).ok().map(|k| v[k])
     }
     pub fn source(&self, i: u32) -> &'static str {
         self.sources.get(self.from[i as usize] as u32)

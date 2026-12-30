@@ -9,7 +9,7 @@ use std::collections::HashMap;
 macro_rules! docs { ($($slug:literal $title:literal $group:literal),* $(,)?) => { const DOCS: &[(&str, &str, &str, &str)] = &[$(($slug, $title, $group, include_str!(concat!("../site/docs/", $slug, ".md")))),*]; } }
 docs! {
     "quickstart" "Quickstart" "Start", "results" "Response format" "Start", "keys" "Authentication and limits" "Start",
-    "search" "Search" "Endpoints", "landmarks" "Landmarks and businesses" "Endpoints", "suggest" "Autocomplete" "Endpoints", "reverse" "Reverse geocoding" "Endpoints", "batch" "Batch geocoding" "Endpoints", "suburbs" "Suburbs and postcodes" "Endpoints", "address" "Address by id" "Endpoints", "changes" "Address changes" "Endpoints", "feedback" "Feedback" "Endpoints",
+    "search" "Search" "Endpoints", "landmarks" "Landmarks and businesses" "Endpoints", "suggest" "Autocomplete" "Endpoints", "reverse" "Reverse geocoding" "Endpoints", "batch" "Batch geocoding" "Endpoints", "suburbs" "Suburbs and postcodes" "Endpoints", "address" "Address by id" "Endpoints", "changes" "Change history" "Endpoints", "feedback" "Feedback" "Endpoints",
     "moving" "Migration" "Reference", "errors" "Errors" "Reference", "data" "Data and licence" "Reference", "privacy" "Logging" "Reference", "running" "Server operation" "Reference",
 }
 pub struct Site {
@@ -41,6 +41,18 @@ impl Site {
             }
             let mut b = String::new();
             html::push_html(&mut b, Parser::new_ext(md, Options::ENABLE_TABLES));
+            // So that a section can be linked to.
+            let b = b
+                .split("<h2>")
+                .enumerate()
+                .map(|(i, x)| match x.split_once("</h2>") {
+                    Some((h, _)) if i > 0 => {
+                        let id: String = h.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+                        format!("<h2 id=\"{id}\">{x}")
+                    }
+                    _ => x.to_string(),
+                })
+                .collect::<String>();
             let b = b.replace("<table>", "<div class=\"wide\"><table>").replace("</table>", "</table></div>");
             let p = fill(
                 &format!("{title} | geoau docs"),

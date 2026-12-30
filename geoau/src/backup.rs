@@ -63,7 +63,7 @@ impl Drop for Work {
     }
 }
 
-/// `full` adds the address and landmark files, which can otherwise be built again.
+/// `full` adds the address and landmark files and the changes before the first release, which can be made again.
 fn write(f: &Files, full: bool, out: impl Write) -> Result<()> {
     let w = Work::new(&f.dir, "backup")?;
     let mut parts: Vec<(&str, PathBuf)> = vec![];
@@ -76,7 +76,7 @@ fn write(f: &Files, full: bool, out: impl Write) -> Result<()> {
     ensure!(!parts.is_empty(), "nothing to back up in {}", f.dir.display());
     parts.push(("enrich.tsv", f.extra()));
     if full {
-        parts.extend([("geoau.bin", f.data.clone()), ("places.bin", f.places.clone())]);
+        parts.extend([("geoau.bin", f.data.clone()), ("places.bin", f.places.clone()), ("past.db", f.past())]);
     }
     let mut t = tar::Builder::new(out);
     let mut list = serde_json::Map::new();
@@ -180,6 +180,7 @@ pub fn restore(f: &Files, from: &str, force: bool) -> Result<()> {
         ("enrich.tsv", f.extra()),
         ("geoau.bin", f.data.clone()),
         ("places.bin", f.places.clone()),
+        ("past.db", f.past()),
     ]);
     let w = Work::new(&f.dir, "restore")?;
     let input: Box<dyn Read> = if from == "-" {

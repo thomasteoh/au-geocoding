@@ -82,9 +82,10 @@ geoau key revoke "Billing system"
 | File | Content | In a backup |
 |---|---|---|
 | `geoau.db` | Keys, request counts, difficult searches, feedback | Always |
-| `history.db` | Changes between G-NAF releases | Always |
+| `history.db` | Changes between G-NAF releases and between maps | Always |
 | `enrich.tsv` | Street addresses and additional places from other sources | Always |
 | `geoau.bin`, `places.bin` | Addresses and landmarks | With `--full` |
+| `past.db` | Changes before the first release loaded, from May 2021. Optional | With `--full` |
 
 A backup is one tar file with a checksum for each part. It can be made while the server runs. `-` writes to standard output.
 

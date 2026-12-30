@@ -42,8 +42,16 @@ s, d = call("/v1/search", q="10 Autumn Views Drive, Romsey VIC"); check("renamed
 s, d = call("/v1/changes", since="2026-08", state="VIC", type="retired,moved", limit=1000); check("changes", len(d["results"]) == 1000 and {r["type"] for r in d["results"]} <= {"retired", "moved"} and "recorded_from" not in d, str(d)[:300])
 n, ids = 0, set(); a = 0
 while a is not None: s, d = call("/v1/changes", since="2026-08", type="retired", limit=1000, after=a); ids |= {r["id"] for r in d["results"]}; n += len(d["results"]); a = d["next"]
-s, r = call("/v1/releases"); check("paging", n == len(ids) == r["releases"][0]["changes"]["retired"], (n, len(ids), r)); check("incomplete states named", "NSW" in d["recorded_from"], d.get("recorded_from"))
+s, r = call("/v1/releases"); check("paging", n == len(ids) == r["releases"][0]["changes"]["retired"], (n, len(ids), r)); check("incomplete states named", "NSW" in call("/v1/changes", since="2015-01")[1]["recorded_from"])
 for q in [{}, {"since": "2026"}, {"since": "2026-13"}, {"since": "2026-08", "type": "x"}, {"since": "2026-08", "state": "ZZ"}]: check(f"refuses changes {q}", call("/v1/changes", **q)[0] == 400)
+i = "GAACT714850593"
+s, d = call(f"/v1/address/{i}", at="2026-05"); check("as at a date", d["listed"] and d["release"] == "2026-05" and d["address"].startswith("35 Sandford"), d)
+check("before the records", call(f"/v1/address/{i}", at="2019-01")[0] == 400); check("bad date", call(f"/v1/address/{i}", at="x")[0] == 400)
+s, d = call("/v1/recheck", json.dumps([{"id": i, "since": "2026-05"}, {"id": i}, {"id": "GAVIC719511637"}, {"id": "zz"}])); check("recheck", [x["status"] for x in d["results"]] == ["changed", "same", "replaced", "unknown"] and d["results"][0]["distance_m"] > 100, d)
+check("refuses recheck", call("/v1/recheck", '{"id":1}')[0] == 400)
+s, d = call("/v1/changes", since="2014-01", of="landmarks", limit=5); check("landmark changes", len(d["results"]) == 5 and "map" in d["results"][0], d)
+s, d = call("/v1/search", q="Melbourne Central Station"); o = first(d)["osm_id"]; s, h = call(f"/v1/landmark/{o}/history"); check("landmark history", s == 200 and h["current"]["osm_id"] == o, h)
+check("unknown landmark", call("/v1/landmark/node/1/history")[0] == 404)
 s, d = call("/v1/search", q="Coles in Tunstall Square"); check("landmark", first(d)["type"] == "place" and first(d)["category"] == "supermarket" and "Doncaster East" in first(d)["address"], d)
 s, d = call("/v1/search", q="Coles in Tunstall Square", places="false"); check("places off", all(r["type"] != "place" for r in d["results"]), d)
 s, d = call("/v1/suggest", q="melbourne central st"); check("suggest a landmark", first(d)["category"] == "train station", d)
@@ -69,7 +77,7 @@ check("bad key", call("/v1/search", key="nope", q="x")[0] == 401)
 check("feedback", call("/v1/feedback", json.dumps({"query": "smoke test", "expected": "ok"}))[0] == 202)
 check("no such endpoint", call("/v1/nope")[0] == 404)
 check("health", call("/healthz")[1]["status"] == "ok"); check("metrics", "geoau_requests_total" in call("/metrics")[1])
-spec = call("/openapi.json")[1]; check("spec", len(spec["paths"]) == 10)
+spec = call("/openapi.json")[1]; check("spec", len(spec["paths"]) == 12)
 home = call("/")[1]; seen, todo = set(), {"/", "/docs"}
 while todo:
     p = todo.pop(); seen.add(p); s, t = call(p); check("page " + p, s == 200, s)

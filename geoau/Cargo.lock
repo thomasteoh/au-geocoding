@@ -563,6 +563,7 @@ dependencies = [
  "bytemuck",
  "clap",
  "csv",
+ "flate2",
  "libc",
  "md-5",
  "memmap2 0.9.12",
