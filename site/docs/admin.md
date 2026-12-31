@@ -4,12 +4,14 @@ The administration pages at `/admin` manage API keys and the appearance of the w
 
 | Page | Function |
 |---|---|
-| Keys | Create and revoke API keys. A new key is shown once. |
+| Overview | Faults, data versions, update and backup settings, and activity of the last 7 days |
+| API keys | Create and revoke API keys. A new key is shown once. |
 | Usage | Requests by endpoint, result and day, for 30 days |
 | Difficult searches | The most frequent searches without a confident result |
 | Feedback | Submitted [feedback](/docs/feedback) |
 | Activity | Sign-ins and changes, with the administrator's name |
 | Appearance | [Branding](#branding) |
+| Manuals | This page and [Server operation](/admin/docs/running). They are shown to signed-in administrators only, and are also in the source repository under `site/docs`. |
 
 ## Setting up sign-in
 

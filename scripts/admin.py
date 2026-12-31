@@ -52,7 +52,7 @@ class Browser:
         try: r = self.o.open(urllib.request.Request(path if path.startswith("http") else APP + path, data if data is None or isinstance(data, bytes) else urllib.parse.urlencode(data).encode(), h), timeout=15)
         except urllib.error.HTTPError as e: r = e
         self.head = r.headers; self.url = r.url; return r.status, r.read().decode()
-    def token(self): return re.search(r'name="form" value="([0-9a-f]{64})"', self.go("/admin")[1]).group(1)
+    def token(self): return re.search(r'name="form" value="([0-9a-f]{64})"', self.go("/admin/keys")[1]).group(1)
 
 def check(name, ok, got=""):
     global fails
@@ -79,12 +79,16 @@ def start(**e):
 srv = start()
 try:
     b = Browser()
-    for p in ["/admin", "/admin/usage", "/admin/searches", "/admin/feedback", "/admin/activity", "/admin/appearance"]:
+    for p in ["/admin", "/admin/keys", "/admin/docs/running", "/admin/docs/admin", "/admin/usage", "/admin/searches", "/admin/feedback", "/admin/activity", "/admin/appearance"]:
         s, t = b.go(p); check("closed " + p, s == 401 and "Create key" not in t and "<table" not in t, s)
     for p in ["/admin/keys", "/admin/keys/revoke", "/admin/logout", "/admin/appearance"]: check("closed post " + p, b.go(p, {"form": "x", "name": "y"})[0] == 401)
+    for p in ["/docs/running", "/docs/admin"]: s, t = b.go(p); check("manual closed " + p, s == 401 and b.url == APP + "/admin" + p and "GEOAU_" not in t, (s, b.url))
+    t = b.go("/docs")[1]; check("manuals not listed", "/docs/running" not in t and "/docs/admin" not in t and "Server operation" not in t)
     check("link to admin", 'href="/admin"' in b.go("/")[1])
 
-    a, t = sign_in(200, "verified address"); check("lands on keys", a.url == APP + "/admin" and "Create key" in t, a.url)
+    a, t = sign_in(200, "verified address"); check("lands on the overview", a.url == APP + "/admin" and "No faults" in t and "active API keys" in t, a.url)
+    for p in set(re.findall(r'href="(/admin[^"#]*)"', t)): s, x = a.go(p); check("menu " + p, s == 200 and x.count('aria-current="page"') == 2 and x.count("<h1>") == 1, (s, p))
+    check("manual names this server", APP + "/admin/callback" in a.go("/admin/docs/admin")[1]); check("no such manual", a.go("/admin/docs/x")[0] == 404)
     check("page headers", a.head["cache-control"] == "no-store" and "default-src 'none'" in a.head["content-security-policy"] and a.head["access-control-allow-origin"] is None, a.head)
     check("cookie flags", all(c.has_nonstandard_attr("HttpOnly") and c.get_nonstandard_attr("SameSite") == "Lax" for c in a.jar))
     sign_in(200, "group in the user details", claims={"email": None}, me={"groups": ["x", "geo"]})
@@ -101,14 +105,14 @@ try:
 
     f = a.token(); s, t = a.go("/admin/keys", {"form": f, "name": "App <1>"}); k = re.search(r"geoau_[0-9a-f]{48}", t)
     check("key made", s == 200 and k and "App &lt;1&gt;" in t and "App <1>" not in t, t); k = k.group(0); H = {"Authorization": "Bearer " + k}
-    check("key not shown again", k not in a.go("/admin")[1])
+    check("key not shown again", k not in a.go("/admin/keys")[1])
     check("key works at once", a.go("/v1/search?q=36+Collins+St+Melbourne", **H)[0] == 200)
     a.go("/v1/search?q=zzz+qqq", **H)
     check("same name", "already a key" in a.go("/admin/keys", {"form": f, "name": "App <1>"})[1]); check("no name", "name of up to" in a.go("/admin/keys", {"form": f, "name": " "})[1])
     for p in ["/admin/keys", "/admin/keys/revoke", "/admin/logout"]: check("forged form " + p, a.go(p, {"form": "0" * 64, "name": "App <1>"})[0] == 403)
     other, _ = sign_in(200, "second session"); check("form of another session", other.go("/admin/keys", {"form": f, "name": "z"})[0] == 403)
     check("key still works", a.go("/v1/search?q=Melbourne", **H)[0] == 200)
-    a.go("/admin/keys/revoke", {"form": f, "name": "App <1>"}); check("revoked at once", a.go("/v1/search?q=Melbourne", **H)[0] == 401); check("shown as revoked", "Revoked 20" in a.go("/admin")[1])
+    a.go("/admin/keys/revoke", {"form": f, "name": "App <1>"}); check("revoked at once", a.go("/v1/search?q=Melbourne", **H)[0] == 401); check("shown as revoked", "Revoked 20" in a.go("/admin/keys")[1])
     time.sleep(3)
     check("usage", "search" in a.go("/admin/usage")[1]); check("difficult searches", "zzz qqq" in a.go("/admin/searches")[1].lower()); check("feedback page", a.go("/admin/feedback")[0] == 200)
     t = a.go("/admin/activity")[1]; check("activity", all(x in t for x in ["Signed in", "Created key: App &lt;1&gt;", "Revoked key: App &lt;1&gt;", "ann@example.com"]), t)
@@ -127,7 +131,7 @@ try:
     check("signs out", a.go("/admin/logout", {"form": f})[0] == 200 and a.go("/admin")[0] == 401)
     srv.terminate(); srv.wait(); srv = start(); check("session survives a restart", other.go("/admin")[0] == 200)
     srv.terminate(); srv.wait(); srv = start(GEOAU_ADMINS="bob@example.com"); check("session ends when the administrators change", other.go("/admin")[0] == 401)
-    srv.terminate(); srv.wait(); srv = start(GEOAU_OIDC_ISSUER=""); check("no provider, no pages", other.go("/admin")[0] == 404 and 'href="/admin"' not in other.go("/")[1])
+    srv.terminate(); srv.wait(); srv = start(GEOAU_OIDC_ISSUER=""); check("no provider, no pages", other.go("/admin")[0] == 404 and 'href="/admin"' not in other.go("/")[1] and other.go("/docs/running")[0] == 404 and other.go("/admin/docs/running")[0] == 404)
     for e in [{"GEOAU_ADMINS": "", "GEOAU_ADMIN_CLAIM": ""}, {"GEOAU_URL": ""}, {"GEOAU_URL": "http://example.com"}]: check("refuses settings " + str(e), cli("serve", **e).returncode != 0)
     log = open(tmp.name + "/log").read(); check("no secrets in the log", "secret" not in log.replace("client secret", "") and k not in log, log[-500:]); check("no panics", "panic" not in log, log)
 finally: srv.terminate(); srv.wait()

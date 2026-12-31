@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+
+- The Server operation and Administration manuals are shown to signed-in administrators only, under `/admin/docs`. Without a sign-in provider they are read in the repository.
+- The administration pages have an overview, grouped navigation and a consistent header. Keys moved from `/admin` to `/admin/keys`.
+- On small screens, the documentation and administration pages have a menu that stays at the top.
+
 ## 1.2.0
 
 - Administration pages at `/admin` for keys, usage, difficult searches, feedback and activity, with OpenID Connect sign-in.

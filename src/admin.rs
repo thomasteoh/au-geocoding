@@ -11,7 +11,7 @@ use crate::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use axum::{
     Form, Router,
-    extract::{Multipart, Query, Request, State},
+    extract::{Multipart, Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
@@ -311,13 +311,16 @@ fn conf(a: &App) -> &Arc<Admin> {
     a.set.admin.as_ref().expect("the pages are only served when this is set")
 }
 
-const TABS: [(&str, &str); 6] = [
-    ("/admin", "Keys"),
-    ("/admin/usage", "Usage"),
-    ("/admin/searches", "Difficult searches"),
-    ("/admin/feedback", "Feedback"),
-    ("/admin/activity", "Activity"),
-    ("/admin/appearance", "Appearance"),
+const TABS: [(&str, &str, &str); 9] = [
+    ("", "/admin", "Overview"),
+    ("Access", "/admin/keys", "API keys"),
+    ("Monitoring", "/admin/usage", "Usage"),
+    ("Monitoring", "/admin/searches", "Difficult searches"),
+    ("Monitoring", "/admin/feedback", "Feedback"),
+    ("Monitoring", "/admin/activity", "Activity"),
+    ("Settings", "/admin/appearance", "Appearance"),
+    ("Manuals", "/admin/docs/running", "Server operation"),
+    ("Manuals", "/admin/docs/admin", "Administration"),
 ];
 fn shell(s: Option<&site::Site>, title: &str, body: &str, me: Option<(&Me, &str)>) -> String {
     let (mark, icon, css) = s.map_or(("<a class=\"brand\" href=\"/\">Home</a>".into(), "/favicon.svg".into(), String::new()), |s| {
@@ -325,16 +328,18 @@ fn shell(s: Option<&site::Site>, title: &str, body: &str, me: Option<(&Me, &str)
     });
     let name = s.map_or(String::new(), |s| format!(" | {}", esc(&s.brand.name)));
     let alone = if me.is_none() { " alone" } else { "" };
-    let nav = me.map_or(String::new(), |(m, at)| {
-        let tabs = TABS.map(|(u, t)| format!("<a href=\"{u}\"{}>{t}</a>", if u == at { " aria-current=\"page\"" } else { "" })).concat();
-        format!(
-            "<nav class=\"side\" aria-label=\"Administration\">{tabs}<form method=\"post\" action=\"/admin/logout\">{}<p class=\"meta\">{}</p><button>Sign out</button></form></nav>",
+    let (nav, out) = me.map_or_else(Default::default, |(m, at)| {
+        let out = format!(
+            "<form class=\"out\" method=\"post\" action=\"/admin/logout\">{}<span>{}</span><button>Sign out</button></form>",
             m.field(),
             esc(&m.name)
-        )
+        );
+        (site::menu("Administration", at, TABS.iter().map(|t| (t.0, t.1.to_string(), t.2))), out)
     });
+    // A manual starts with its own heading.
+    let h1 = if body.starts_with("<h1>") { String::new() } else { format!("<h1>{title}</h1>") };
     format!(
-        "<!doctype html><html lang=\"en-AU\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>{title}{name}</title><link rel=\"icon\" href=\"{icon}\"><link rel=\"stylesheet\" href=\"/site.css?{css}\"></head><body class=\"docs admin{alone}\"><a class=\"skip\" href=\"#main\">Skip to content</a><header class=\"top\">{mark}<nav aria-label=\"Main\"><a href=\"/docs\">Docs</a></nav></header>{nav}<main id=\"main\" class=\"prose\"><h1>{title}</h1>{body}</main></body></html>"
+        "<!doctype html><html lang=\"en-AU\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>{title}{name}</title><link rel=\"icon\" href=\"{icon}\"><link rel=\"stylesheet\" href=\"/site.css?{css}\"></head><body class=\"docs admin{alone}\"><a class=\"skip\" href=\"#main\">Skip to content</a><header class=\"top\"><div class=\"where\">{mark}<a href=\"/admin\">Administration</a></div><nav aria-label=\"Main\"><a href=\"/\">Search</a><a href=\"/docs\">API docs</a></nav>{out}</header>{nav}<main id=\"main\" class=\"prose\">{h1}{body}</main></body></html>"
     )
 }
 impl Me {
@@ -342,7 +347,7 @@ impl Me {
         format!("<input type=\"hidden\" name=\"form\" value=\"{}\">", self.form)
     }
     fn page(&self, a: &App, at: &str, body: &str) -> Response {
-        let title = TABS.iter().find(|t| t.0 == at).map_or("Administration", |t| t.1);
+        let title = TABS.iter().find(|t| t.1 == at).map_or("Administration", |t| t.2);
         Html(shell(Some(&a.site()), title, body, Some((self, at)))).into_response()
     }
 }
@@ -495,6 +500,68 @@ async fn logout(State(a): S, me: I, Form(p): Form<Post>) -> R {
         .into_response())
 }
 
+/// The state of the server, and what may need attention.
+async fn overview(State(a): S, me: I) -> R {
+    let [keys, week, hard, feedback] = db(&a, |d| {
+        let n = |q: &str| d.query_row(q, [], |r| r.get::<_, i64>(0));
+        Ok([
+            n("SELECT count(*) FROM key WHERE revoked IS NULL")?,
+            n("SELECT coalesce(sum(n),0) FROM count WHERE day>date('now','-7 days')")?,
+            n("SELECT count(*) FROM hard WHERE last>date('now','-7 days')")?,
+            n("SELECT count(*) FROM feedback WHERE day>date('now','-7 days')")?,
+        ])
+    })
+    .await?;
+    let card = |to: &str, n: i64, one: &str, many: &str, note: &str| {
+        format!("<a href=\"{to}\"><b>{}</b>{}<small>{note}</small></a>", commas(n), if n == 1 { one } else { many })
+    };
+    let cards = [
+        card("/admin/keys", keys, "active API key", "active API keys", "Create or revoke"),
+        card("/admin/usage", week, "request", "requests", "Last 7 days"),
+        card("/admin/searches", hard, "difficult search", "difficult searches", "Last 7 days"),
+        card("/admin/feedback", feedback, "feedback report", "feedback reports", "Last 7 days"),
+    ]
+    .concat();
+    let faults = a.troubles();
+    let state = if faults.is_empty() {
+        "<p class=\"state exact\">No faults.</p>".into()
+    } else {
+        faults.iter().map(|f| format!("<p class=\"state low\" role=\"alert\">{}</p>", esc(f))).collect::<String>()
+    };
+    let places = a.e.places.as_ref();
+    let rows = [
+        ("Version", env!("CARGO_PKG_VERSION").to_string()),
+        ("Address data", format!("{}, {} addresses", esc(a.e.d.meta.get(0)), commas(a.e.current as i64))),
+        (
+            "Landmark data",
+            places.map_or("Not loaded".into(), |p| format!("Map of {}, {} landmarks", esc(p.meta.get(0)), commas(p.spots.len() as i64))),
+        ),
+        ("Landmark updates", if a.set.refresh_days == 0 { "Off".into() } else { format!("Every {} days", a.set.refresh_days) }),
+        (
+            "Backups",
+            a.set.backup_dir.as_ref().map_or("Off".into(), |p| format!("Daily, to <code>{}</code>", esc(&p.display().to_string()))),
+        ),
+        ("API access", if a.set.open { "Open, with a rate limit" } else { "Key required" }.into()),
+    ]
+    .map(|(k, v)| format!("<tr><th scope=\"row\">{k}</th><td>{v}</td></tr>"))
+    .concat();
+    let b = format!(
+        "{state}<div class=\"cards\">{cards}</div><h2>Server</h2><div class=\"wide\"><table>{rows}</table></div><p><a href=\"/admin/docs/running\">Server operation</a> describes updates, backups and settings.</p>"
+    );
+    Ok(me.page(&a, "/admin", &b))
+}
+fn commas(n: i64) -> String {
+    let s = n.to_string();
+    s.bytes()
+        .enumerate()
+        .map(|(i, c)| if i > 0 && (s.len() - i).is_multiple_of(3) { format!(",{}", c as char) } else { (c as char).to_string() })
+        .collect()
+}
+async fn manual(State(a): S, me: I, Path(slug): Path<String>) -> R {
+    let b = site::manual(&slug, &conf(&a).url).ok_or(Bad(StatusCode::NOT_FOUND, "Page not found.".into()))?;
+    Ok(me.page(&a, &format!("/admin/docs/{slug}"), &b))
+}
+
 async fn keys(State(a): S, me: I) -> R {
     keys_page(&a, me.0, String::new()).await
 }
@@ -521,12 +588,11 @@ async fn keys_page(a: &Arc<App>, me: Me, top: String) -> R {
     } else {
         format!("<div class=\"wide\"><table><tr><th>Name</th><th>Created</th><th>Status</th></tr>{rows}</table></div>")
     };
-    let faults: String = a.troubles().iter().map(|f| format!("<p class=\"low\">{}</p>", esc(f))).collect();
     let b = format!(
-        "{faults}{top}<form class=\"add\" method=\"post\" action=\"/admin/keys\">{}<label for=\"name\">Name of the application</label><div><input id=\"name\" name=\"name\" required maxlength=\"100\" autocomplete=\"off\"><button class=\"go\">Create key</button></div></form>{list}",
+        "{top}<form class=\"add\" method=\"post\" action=\"/admin/keys\">{}<label for=\"name\">Name of the application</label><div><input id=\"name\" name=\"name\" required maxlength=\"100\" autocomplete=\"off\"><button class=\"go\">Create key</button></div></form>{list}",
         me.field()
     );
-    Ok(me.page(a, "/admin", &b))
+    Ok(me.page(a, "/admin/keys", &b))
 }
 async fn add(State(a): S, me: I, Form(p): Form<Post>) -> R {
     p.check(&me)?;
@@ -564,7 +630,7 @@ async fn revoke(State(a): S, me: I, Form(p): Form<Post>) -> R {
     })
     .await?;
     a.reload()?;
-    Ok(Redirect::to("/admin").into_response())
+    Ok(Redirect::to("/admin/keys").into_response())
 }
 async fn look(State(a): S, me: I) -> Response {
     look_page(&a, &me, "")
@@ -684,8 +750,9 @@ async fn show(State(a): S, me: I, r: Request) -> R {
 pub fn router(a: &Arc<App>) -> Option<Router<Arc<App>>> {
     a.set.admin.as_ref()?;
     let inside = Router::new()
-        .route("/admin", get(keys))
-        .route("/admin/keys", post(add))
+        .route("/admin", get(overview))
+        .route("/admin/docs/{slug}", get(manual))
+        .route("/admin/keys", get(keys).post(add))
         .route("/admin/keys/revoke", post(revoke))
         .route("/admin/usage", get(show))
         .route("/admin/searches", get(show))

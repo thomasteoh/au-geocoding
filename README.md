@@ -83,7 +83,7 @@ The website is then at http://127.0.0.1:8080. An HTTPS proxy is required for pub
 | [Design](docs/design.md) | How it works, the alternatives measured and known gaps |
 | [Data sources](docs/sources.md) | Origin, date and licence of each source |
 
-A running server has the same pages at `/docs`.
+A running server has the API pages at `/docs`. It shows Administration and Server operation to signed-in administrators only.
 
 ## Development
 
