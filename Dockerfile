@@ -5,7 +5,7 @@ FROM docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e
 WORKDIR /src
 # The libraries first, so that a change to geoau alone doesn't build them again.
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir -p src /out/data /out/backups && echo 'fn main() {}' > src/main.rs && cargo build --release --locked && rm -rf src target/release/deps/geoau-*
+RUN mkdir -p src /out/data /out/private/backups && echo 'fn main() {}' > src/main.rs && cargo build --release --locked && rm -rf src target/release/deps/geoau-*
 COPY src ./src
 COPY site ./site
 RUN touch src/main.rs && cargo build --release --locked && cp target/release/geoau /out/
@@ -15,7 +15,7 @@ FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57
 COPY --from=build /out/geoau /usr/local/bin/geoau
 # New volumes take the owner of these folders.
 COPY --from=build --chown=65532:65532 /out/data /data
-COPY --from=build --chown=65532:65532 /out/backups /backups
+COPY --from=build --chown=65532:65532 /out/private /private
 ENV GEOAU_DIR=/data GEOAU_LISTEN=0.0.0.0:8080 GEOAU_REQUIRE_KEY=true
 VOLUME /data
 EXPOSE 8080

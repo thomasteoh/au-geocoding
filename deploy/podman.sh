@@ -3,7 +3,8 @@
 #
 #   GEOAU_USER    account that runs it (default: the current user; another account needs sudo)
 #   GEOAU_PORT    port on 127.0.0.1 (default 8080). An HTTPS proxy on the same machine goes in front.
-#   GEOAU_FOLDER  data folder (default ~/geoau of that account). Its contents are never changed here.
+#   GEOAU_FOLDER  data folder (default ~/geoau/data of that account). Holds nothing private, so it can be shared.
+#   GEOAU_PRIVATE folder of keys, logs and backups (default ~/geoau/private)
 #   GEOAU_IMAGE   whole image name, in place of ghcr.io/thomasteoh/geoau:TAG
 #
 # To go back a version, run it with the older tag. The account needs `loginctl enable-linger` to start at boot.
@@ -14,7 +15,8 @@ who=${GEOAU_USER:-$(id -un)}
 port=${GEOAU_PORT:-8080}
 image=${GEOAU_IMAGE:-ghcr.io/thomasteoh/geoau:${1:-latest}}
 home=$(getent passwd "$who" | cut -d: -f6)
-folder=${GEOAU_FOLDER:-$home/geoau}
+folder=${GEOAU_FOLDER:-$home/geoau/data}
+private=${GEOAU_PRIVATE:-$home/geoau/private}
 units=$home/.config/systemd/user
 run=XDG_RUNTIME_DIR=/run/user/$(id -u "$who")
 as_user() {
@@ -22,7 +24,8 @@ as_user() {
 }
 
 [[ $image == localhost/* ]] || as_user podman pull -q "$image"
-as_user mkdir -p "$folder/backups" "$units"
+as_user mkdir -p "$folder" "$private/backups" "$units"
+as_user chmod 700 "$private" "$private/backups"
 as_user tee "$units/geoau.service" >/dev/null <<UNIT
 [Unit]
 Description=geoau, Australian address search
@@ -34,7 +37,8 @@ NotifyAccess=all
 Environment=PODMAN_SYSTEMD_UNIT=%n
 ExecStart=/usr/bin/podman run --name geoau --replace --rm -d --cgroups=split --sdnotify=conmon --network host \\
   --userns keep-id:uid=65532,gid=65532 --read-only --cap-drop all --security-opt no-new-privileges \\
-  -v $folder:/data:Z -e GEOAU_LISTEN=127.0.0.1:$port -e GEOAU_REFRESH_DAYS=7 -e GEOAU_BACKUP_DIR=/data/backups \\
+  -v $folder:/data:z -v $private:/private:Z -e GEOAU_DB=/private/geoau.db -e GEOAU_BACKUP_DIR=/private/backups \\
+  -e GEOAU_LISTEN=127.0.0.1:$port -e GEOAU_REFRESH_DAYS=7 \\
   $image
 ExecStop=/usr/bin/podman stop -t 30 -i geoau
 ExecStopPost=-/usr/bin/podman rm -f -i geoau

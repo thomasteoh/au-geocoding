@@ -1,4 +1,4 @@
-# geoau with its data in a named volume.
+# geoau with its data in one volume, and its keys, logs and backups in another.
 #   docker compose up -d
 #   docker compose run --rm -v "$PWD:/in:ro" geoau hydrate --gnaf /in/g-naf.zip --extra /in/enrich.tsv
 #   docker compose exec geoau geoau key add "Billing system"
@@ -15,12 +15,13 @@ services:
       - "127.0.0.1:${GEOAU_PORT:-8080}:8080"
     volumes:
       - data:/data
-      - backups:/backups
+      - private:/private
     environment:
       GEOAU_REFRESH_DAYS: 7
-      GEOAU_BACKUP_DIR: /backups
+      GEOAU_DB: /private/geoau.db
+      GEOAU_BACKUP_DIR: /private/backups
       # The proxy's address as the container sees it, so that visitors are told apart. Often the network's gateway.
       GEOAU_TRUSTED_PROXY: ${GEOAU_TRUSTED_PROXY:-172.16.0.0/12,10.88.0.0/15}
 volumes:
   data:
-  backups:
+  private:

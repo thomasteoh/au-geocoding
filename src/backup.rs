@@ -9,6 +9,7 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::{Read, Write},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -39,7 +40,7 @@ impl<T: Read> Read for Sum<T> {
 fn hex(s: Sha256) -> String {
     s.finalize().iter().map(|x| format!("{x:02x}")).collect()
 }
-/// A private temporary folder inside the data folder, removed at the end.
+/// A temporary folder that only this user can read, removed at the end.
 struct Work(PathBuf);
 impl Work {
     fn new(dir: &Path, name: &str) -> Result<Self> {
@@ -65,7 +66,7 @@ impl Drop for Work {
 
 /// `full` adds the address and landmark files and the changes before the first release, which can be made again.
 fn write(f: &Files, full: bool, out: impl Write) -> Result<()> {
-    let w = Work::new(&f.dir, "backup")?;
+    let w = Work::new(f.private(), "backup")?;
     let mut parts: Vec<(&str, PathBuf)> = vec![];
     for (n, p) in [("geoau.db", &f.db), ("history.db", &f.history)] {
         if p.exists() {
@@ -158,16 +159,18 @@ pub fn age(dir: &Path) -> Option<Duration> {
 }
 
 /// Held by a running server, and by a restore. Without it a restore could swap the database under the server.
+/// It is beside the database, so servers with their own keys can use one data folder, which they needn't be able to write to.
 pub fn lock(f: &Files) -> Result<File> {
-    let l = File::create(f.dir.join(".db.lock")).with_context(|| format!("{} is not writable", f.dir.display()))?;
+    let l = File::create(f.private().join(".db.lock")).with_context(|| format!("{} is not writable", f.private().display()))?;
     if l.try_lock().is_err() {
-        bail!("a server is using {}. Stop it first", f.dir.display());
+        bail!("a server is using {}. Stop it first", f.private().display());
     }
     Ok(l)
 }
 /// `from` is a file, or "-" for standard input.
 pub fn restore(f: &Files, from: &str, force: bool) -> Result<()> {
     std::fs::create_dir_all(&f.dir)?;
+    std::fs::create_dir_all(f.private())?;
     let _lock = lock(f)?;
     if f.db.exists() && !force {
         let c = Connection::open_with_flags(&f.db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -182,7 +185,9 @@ pub fn restore(f: &Files, from: &str, force: bool) -> Result<()> {
         ("places.bin", f.places.clone()),
         ("past.db", f.past()),
     ]);
-    let w = Work::new(&f.dir, "restore")?;
+    // Each file is unpacked in the folder it goes to, as the two may be on different disks.
+    let (shared, own) = (Work::new(&f.dir, "restore")?, Work::new(f.private(), "restore")?);
+    let at = |n: &str| if n == "geoau.db" { &own } else { &shared }.0.join(n);
     let input: Box<dyn Read> = if from == "-" {
         Box::new(std::io::stdin().lock())
     } else {
@@ -199,7 +204,7 @@ pub fn restore(f: &Files, from: &str, force: bool) -> Result<()> {
         // Only the names above are ever written.
         ensure!(to.contains_key(n.as_str()) && x.header().entry_type().is_file(), "unexpected file in the backup: {n}");
         let mut x = Sum(x, Sha256::new());
-        let mut o = private(&w.0.join(&n))?;
+        let mut o = private(&at(&n))?;
         std::io::copy(&mut x, &mut o).with_context(|| format!("unpacking {n}"))?;
         o.sync_all()?;
         got.insert(n, hex(x.1));
@@ -212,7 +217,7 @@ pub fn restore(f: &Files, from: &str, force: bool) -> Result<()> {
         ensure!(got.get(n).map(String::as_str) == x["sha256"].as_str(), "{n} is damaged");
     }
     for n in got.keys().filter(|n| n.ends_with(".db")) {
-        let ok: String = Connection::open(w.0.join(n))?.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        let ok: String = Connection::open(at(n))?.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
         ensure!(ok == "ok", "{n} is damaged: {ok}");
     }
     // Everything is whole. Nothing in place has been touched until here.
@@ -231,7 +236,11 @@ pub fn restore(f: &Files, from: &str, force: bool) -> Result<()> {
                 std::fs::hard_link(cur, &prev)?;
             }
         }
-        std::fs::rename(w.0.join(n), cur)?;
+        if n != "geoau.db" {
+            // As when they were made: the data holds nothing private.
+            std::fs::set_permissions(at(n), std::fs::Permissions::from_mode(0o644))?;
+        }
+        std::fs::rename(at(n), cur)?;
     }
     println!("Restored {} from the backup of {}", got.keys().cloned().collect::<Vec<_>>().join(", "), m["made"].as_str().unwrap_or("?"));
     if !f.data.exists() {
@@ -293,6 +302,31 @@ mod tests {
             assert_eq!(keys(&b), ["one"]);
         }
         assert!(std::fs::read_dir(&b.dir).unwrap().all(|x| !x.unwrap().file_name().to_string_lossy().starts_with(".restore")));
+        for f in [a, b] {
+            std::fs::remove_dir_all(f.dir).unwrap();
+        }
+    }
+    #[test]
+    fn keys_apart_from_the_data() {
+        let (a, b) = (files("apart"), files("apart2"));
+        let own = |f: &Files| Files { db: f.dir.join("own/geoau.db"), ..f.clone() };
+        let (a2, b2) = (own(&a), own(&b));
+        std::fs::create_dir(a2.private()).unwrap();
+        crate::store::add_key(&crate::store::open(&a2.db).unwrap(), "one").unwrap();
+        std::fs::write(a.extra(), "s\t1\tx\n").unwrap();
+        let tar = a2.private().join("x.tar");
+        // Nothing is written to the data folder, by a backup or by a server's lock.
+        std::fs::set_permissions(&a.dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        run(&a2, tar.to_str().unwrap(), false, 1).unwrap();
+        lock(&a2).unwrap();
+        std::fs::set_permissions(&a.dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        restore(&b2, tar.to_str().unwrap(), false).unwrap();
+        assert_eq!(keys(&b2), ["one"]);
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&b2.db), mode(&b.extra())), (0o600, 0o644));
+        let mut n: Vec<_> = std::fs::read_dir(&b.dir).unwrap().map(|x| x.unwrap().file_name().into_string().unwrap()).collect();
+        n.sort();
+        assert_eq!(n, ["enrich.tsv", "own"]);
         for f in [a, b] {
             std::fs::remove_dir_all(f.dir).unwrap();
         }

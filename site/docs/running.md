@@ -1,6 +1,6 @@
 # Server operation
 
-geoau is distributed as a container image containing one program. All data is held in one folder, `/data`, which is not part of the image. No database server is required.
+geoau is distributed as a container image containing one program. Data is held in the folder `/data`, which is not part of the image. Keys, logs and backups are held in `/private` when the server is run with `compose.yml`. No database server is required.
 
 ```
 ghcr.io/thomasteoh/geoau
@@ -31,6 +31,7 @@ The repository contains a `compose.yml` with the settings below. On systems with
 | Environment variable | Purpose | Default in the image |
 |---|---|---|
 | `GEOAU_DIR` | Data folder | `/data` |
+| `GEOAU_DB` | Database of keys and logs | `/data/geoau.db` |
 | `GEOAU_LISTEN` | Address and port | `0.0.0.0:8080` |
 | `GEOAU_REQUIRE_KEY` | API calls require a key | `true` |
 | `GEOAU_REFRESH_DAYS` | Days between landmark updates. 0 disables them. | `0` |
@@ -76,6 +77,21 @@ geoau key add "Billing system"
 geoau key list
 geoau key revoke "Billing system"
 ```
+
+## Shared data
+
+The data folder can be read by other users and containers if `GEOAU_DB` and `GEOAU_BACKUP_DIR` are outside it. `compose.yml` and `deploy/podman.sh` place them in a separate folder. The database holds logged searches and must not be shared.
+
+A further server can use the same data, mounted read-only, with its own keys:
+
+```
+docker run -d -p 127.0.0.1:8081:8080 -v /srv/geoau:/data:ro -v my-geoau:/private \
+  -e GEOAU_DB=/private/geoau.db ghcr.io/thomasteoh/geoau
+```
+
+It reloads when the data is updated. Updates are made by one server or by `geoau hydrate`, with write access to the folder. The data files are mapped into memory, so servers that read the same files share the memory for them.
+
+`history.db` and `past.db` are SQLite databases. `enrich.tsv` is text. The format of `geoau.bin` and `places.bin` is specific to geoau and can change between versions.
 
 ## Backup
 

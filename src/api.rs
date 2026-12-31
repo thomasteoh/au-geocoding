@@ -850,6 +850,7 @@ impl App {
 }
 pub async fn run(f: Files, set: Settings) -> Result<()> {
     std::fs::create_dir_all(&f.dir)?;
+    std::fs::create_dir_all(f.private())?;
     let was = stamp(&f);
     let keep = listen(set.listen)?;
     let l = tokio::net::TcpListener::from_std(keep.try_clone()?)?;
