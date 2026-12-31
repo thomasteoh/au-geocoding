@@ -8,7 +8,7 @@ ghcr.io/thomasteoh/geoau
 
 | Tag | Content |
 |---|---|
-| `latest`, `v1.2.0` | Releases |
+| `latest`, `v1.3.0` | Releases |
 | `edge` | The current state of the main branch |
 
 Images are published for amd64 and arm64. About 1.5 GB of free memory is recommended for the server. Loading addresses takes a further 2.5 GB for about two minutes. The data folder uses 1.3 GB, or 2.6 GB while the previous version is retained, and up to 4 GB during loading.
@@ -38,7 +38,7 @@ The repository contains a `compose.yml` with the settings below. On systems with
 | `GEOAU_BACKUP_DIR` | Folder for daily backups. The newest 14 are retained. | none |
 | `GEOAU_TRUSTED_PROXY` | Addresses or ranges of trusted proxies, separated by commas | none |
 
-Settings for sign-in are listed in [Administration](/docs/admin).
+Settings for sign-in are listed in [Administration](/admin/docs/admin).
 
 An HTTPS proxy is required for public access. `X-Forwarded-For` is accepted only from the same machine and from trusted proxies. If the proxy is not listed, all visitors share one request limit. The server port must not be reachable except through the proxy when a range is trusted.
 

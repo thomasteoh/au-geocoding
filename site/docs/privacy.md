@@ -7,7 +7,7 @@ Queries that do not produce a confident result are logged to support improvement
 | Text of searches that returned `medium`, `low`, `ambiguous` or `not_found`, with the best result and a count | 90 days |
 | [Feedback](/docs/feedback) submissions | 90 days |
 | Daily totals by endpoint and result | Until deleted |
-| [Administrators'](/docs/admin) sign-ins and changes, with name and time | Until deleted |
+| Administrators' sign-ins and changes, with name and time | Until deleted |
 
 Records of searches exclude IP addresses, keys and the time of day. Searches that returned `exact` or `high`, and all autocomplete, reverse geocoding and suburb requests, are not logged.
 
