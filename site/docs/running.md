@@ -38,6 +38,8 @@ The repository contains a `compose.yml` with the settings below. On systems with
 | `GEOAU_BACKUP_DIR` | Folder for daily backups. The newest 14 are retained. | none |
 | `GEOAU_TRUSTED_PROXY` | Addresses or ranges of trusted proxies, separated by commas | none |
 
+Settings for sign-in are listed in [Administration](/docs/admin).
+
 An HTTPS proxy is required for public access. `X-Forwarded-For` is accepted only from the same machine and from trusted proxies. If the proxy is not listed, all visitors share one request limit. The server port must not be reachable except through the proxy when a range is trusted.
 
 ## Loading data
@@ -97,7 +99,7 @@ It reloads when the data is updated. Updates are made by one server or by `geoau
 
 | File | Content | In a backup |
 |---|---|---|
-| `geoau.db` | Keys, request counts, difficult searches, feedback | Always |
+| `geoau.db` | Keys, request counts, difficult searches, feedback, branding, administrators' activity | Always |
 | `history.db` | Changes between G-NAF releases and between maps | Always |
 | `enrich.tsv` | Street addresses and additional places from other sources | Always |
 | `geoau.bin`, `places.bin` | Addresses and landmarks | With `--full` |

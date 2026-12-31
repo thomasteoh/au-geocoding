@@ -23,7 +23,7 @@ pub enum Event {
 pub struct Store {
     pub tx: SyncSender<Event>,
     keys: RwLock<HashMap<[u8; 32], String>>,
-    path: PathBuf,
+    pub path: PathBuf,
 }
 
 pub fn open(p: &Path) -> Result<Connection> {
@@ -35,15 +35,25 @@ pub fn open(p: &Path) -> Result<Connection> {
         CREATE TABLE IF NOT EXISTS hard(query TEXT PRIMARY KEY, reason TEXT NOT NULL, answer TEXT NOT NULL, n INTEGER NOT NULL, first TEXT NOT NULL, last TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS hard_n ON hard(n DESC);
         CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY, day TEXT NOT NULL DEFAULT (date('now')), query TEXT NOT NULL, expected TEXT NOT NULL, comment TEXT NOT NULL);")?;
+    crate::admin::tables(&c)?;
+    crate::brand::tables(&c)?;
     Ok(c)
 }
 fn hash(k: &str) -> [u8; 32] {
     Sha256::digest(k.as_bytes()).into()
 }
-pub fn add_key(c: &Connection, name: &str) -> Result<String> {
+/// 24 random bytes as text.
+pub fn random() -> Result<String> {
     let mut b = [0u8; 24];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
-    let k = format!("geoau_{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>());
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+/// False when there is no active key of that name.
+pub fn revoke(c: &Connection, name: &str) -> Result<bool> {
+    Ok(c.execute("UPDATE key SET revoked=date('now') WHERE name=? AND revoked IS NULL", [name])? == 1)
+}
+pub fn add_key(c: &Connection, name: &str) -> Result<String> {
+    let k = format!("geoau_{}", random()?);
     c.execute("INSERT INTO key(hash,name) VALUES(?,?)", params![hash(&k), name])?;
     Ok(k)
 }

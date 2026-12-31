@@ -22,6 +22,14 @@ services:
       GEOAU_BACKUP_DIR: /private/backups
       # The proxy's address as the container sees it, so that visitors are told apart. Often the network's gateway.
       GEOAU_TRUSTED_PROXY: ${GEOAU_TRUSTED_PROXY:-172.16.0.0/12,10.88.0.0/15}
+      # Sign-in to /admin. See site/docs/admin.md. Set these in a file named .env beside this one.
+      GEOAU_URL: ${GEOAU_URL:-}
+      GEOAU_OIDC_ISSUER: ${GEOAU_OIDC_ISSUER:-}
+      GEOAU_OIDC_CLIENT_ID: ${GEOAU_OIDC_CLIENT_ID:-}
+      GEOAU_OIDC_CLIENT_SECRET: ${GEOAU_OIDC_CLIENT_SECRET:-}
+      GEOAU_OIDC_SCOPES: ${GEOAU_OIDC_SCOPES:-openid email profile}
+      GEOAU_ADMINS: ${GEOAU_ADMINS:-}
+      GEOAU_ADMIN_CLAIM: ${GEOAU_ADMIN_CLAIM:-}
 volumes:
   data:
   private:

@@ -48,6 +48,8 @@ scripts/smoke.py http://127.0.0.1:8080 KEY
 scripts/landmarks.py http://127.0.0.1:8080 KEY
 ```
 
+A change to sign-in or the administration pages needs `scripts/admin.py target/fast/geoau data`, which includes a sign-in provider that sends forged and expired answers.
+
 Data files, and anything derived from them, must not be committed. Documentation is written in the third person and in Australian English.
 
 Contributions are accepted under the [Apache License 2.0](LICENSE).

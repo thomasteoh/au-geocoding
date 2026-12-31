@@ -1,6 +1,6 @@
 # Authentication and limits
 
-API calls require a key, issued by the server operator.
+API calls require a key, issued by the server operator on the [administration pages](/docs/admin) or the command line.
 
 ## Sending a key
 

@@ -5,6 +5,7 @@
 #   GEOAU_PORT    port on 127.0.0.1 (default 8080). An HTTPS proxy on the same machine goes in front.
 #   GEOAU_FOLDER  data folder (default ~/geoau/data of that account). Holds nothing private, so it can be shared.
 #   GEOAU_PRIVATE folder of keys, logs and backups (default ~/geoau/private)
+#                 Settings such as sign-in go in geoau.env there, as NAME=value: see site/docs/admin.md
 #   GEOAU_IMAGE   whole image name, in place of ghcr.io/thomasteoh/geoau:TAG
 #
 # To go back a version, run it with the older tag. The account needs `loginctl enable-linger` to start at boot.
@@ -26,6 +27,8 @@ as_user() {
 [[ $image == localhost/* ]] || as_user podman pull -q "$image"
 as_user mkdir -p "$folder" "$private/backups" "$units"
 as_user chmod 700 "$private" "$private/backups"
+as_user touch "$private/geoau.env"
+as_user chmod 600 "$private/geoau.env"
 as_user tee "$units/geoau.service" >/dev/null <<UNIT
 [Unit]
 Description=geoau, Australian address search
@@ -38,7 +41,7 @@ Environment=PODMAN_SYSTEMD_UNIT=%n
 ExecStart=/usr/bin/podman run --name geoau --replace --rm -d --cgroups=split --sdnotify=conmon --network host \\
   --userns keep-id:uid=65532,gid=65532 --read-only --cap-drop all --security-opt no-new-privileges \\
   -v $folder:/data:z -v $private:/private:Z -e GEOAU_DB=/private/geoau.db -e GEOAU_BACKUP_DIR=/private/backups \\
-  -e GEOAU_LISTEN=127.0.0.1:$port -e GEOAU_REFRESH_DAYS=7 \\
+  --env-file $private/geoau.env -e GEOAU_LISTEN=127.0.0.1:$port -e GEOAU_REFRESH_DAYS=7 \\
   $image
 ExecStop=/usr/bin/podman stop -t 30 -i geoau
 ExecStopPost=-/usr/bin/podman rm -f -i geoau

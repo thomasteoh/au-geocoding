@@ -1,4 +1,5 @@
 //! The website and documentation, built into the program. Docs are Markdown in site/docs.
+use crate::brand::{Brand, Image, tag};
 use axum::{
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
@@ -10,18 +11,53 @@ macro_rules! docs { ($($slug:literal $title:literal $group:literal),* $(,)?) => 
 docs! {
     "quickstart" "Quickstart" "Start", "results" "Response format" "Start", "keys" "Authentication and limits" "Start",
     "search" "Search" "Endpoints", "landmarks" "Landmarks and businesses" "Endpoints", "suggest" "Autocomplete" "Endpoints", "reverse" "Reverse geocoding" "Endpoints", "batch" "Batch geocoding" "Endpoints", "suburbs" "Suburbs and postcodes" "Endpoints", "address" "Address by id" "Endpoints", "changes" "Change history" "Endpoints", "feedback" "Feedback" "Endpoints",
-    "moving" "Migration" "Reference", "errors" "Errors" "Reference", "data" "Data and licence" "Reference", "privacy" "Logging" "Reference", "running" "Server operation" "Reference",
+    "moving" "Migration" "Reference", "errors" "Errors" "Reference", "data" "Data and licence" "Reference", "privacy" "Logging" "Reference", "running" "Server operation" "Reference", "admin" "Administration" "Reference",
 }
 pub struct Site {
     pages: HashMap<String, String>,
+    pub css: String,
+    openapi: String,
+    pub brand: Brand,
+}
+/// What the pages say about the data.
+#[derive(Clone)]
+pub struct Facts {
+    pub count: usize,
+    pub landmarks: usize,
+    pub release: String,
+    /// Whether there are administration pages to link to
+    pub admin: bool,
+}
+pub fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+/// The link at the top left: the logo if there is one, and otherwise the name.
+pub fn mark(b: &Brand) -> String {
+    let name = esc(&b.name);
+    let inner = b.logo.as_ref().map_or(name.clone(), |l| format!("<img src=\"/logo?{}\" alt=\"{name}\">", l.tag));
+    format!("<a class=\"brand\" href=\"/\">{inner}</a>")
+}
+/// The address of the browser tab's image.
+pub fn icon(b: &Brand) -> String {
+    b.icon.as_ref().map_or("/favicon.svg".into(), |i| format!("/icon?{}", i.tag))
 }
 impl Site {
-    pub fn new(count: usize, landmarks: usize, release: &str) -> Self {
+    pub fn new(f: &Facts, brand: Brand) -> Self {
+        let Facts { count, landmarks, release, admin } = f;
+        let css = format!("{}{}", include_str!("../site/site.css"), crate::brand::css(brand.colour.as_deref()));
+        let look = tag(css.as_bytes());
+        let name = esc(&brand.name);
+        let contact = brand.contact.as_ref().map_or(String::new(), |c| format!("<a href=\"{}\">Contact</a>", esc(c)));
+        let admin = if *admin { "<a href=\"/admin\">Admin</a>" } else { "" };
         let shell = include_str!("../site/shell.html");
-        let millions = format!("{:.1} million", count as f64 / 1e6);
+        let millions = format!("{:.1} million", *count as f64 / 1e6);
         let fill = |title: &str, class: &str, body: &str| {
             shell
                 .replace("{{title}}", title)
+                .replace("{{brand}}", &mark(&brand))
+                .replace("{{css}}", &look)
+                .replace("{{icon}}", &icon(&brand))
+                .replace("{{links}}", &format!("{contact}{admin}"))
                 .replace("{{class}}", class)
                 .replace("{{body}}", body)
                 .replace("{{count}}", &millions)
@@ -29,7 +65,7 @@ impl Site {
                 .replace("{{release}}", release)
         };
         let mut pages = HashMap::new();
-        pages.insert(String::new(), fill("geoau: Australian address search", "home", include_str!("../site/home.html")));
+        pages.insert(String::new(), fill(&format!("{name}: Australian address search"), "home", include_str!("../site/home.html")));
         for (slug, title, _, md) in DOCS {
             let (mut nav, mut g) = (String::new(), "");
             for (s, t, group, _) in DOCS {
@@ -55,7 +91,7 @@ impl Site {
                 .collect::<String>();
             let b = b.replace("<table>", "<div class=\"wide\"><table>").replace("</table>", "</table></div>");
             let p = fill(
-                &format!("{title} | geoau docs"),
+                &format!("{title} | {name} docs"),
                 "docs",
                 &format!("<nav class=\"side\" aria-label=\"Documentation\">{nav}</nav><main id=\"main\" class=\"prose\">{b}</main>"),
             );
@@ -64,17 +100,30 @@ impl Site {
             }
             pages.insert(format!("docs/{slug}"), p);
         }
-        Self { pages }
+        let title = serde_json::Value::from(brand.name.as_str()).to_string();
+        let openapi = include_str!("../site/openapi.json").replacen("\"title\": \"geoau\"", &format!("\"title\": {title}"), 1);
+        Self { pages, css, openapi, brand }
     }
     pub fn page(&self, p: &str) -> Response {
         let p = p.trim_end_matches('/');
-        let file = |t: &'static str, b: &'static str| {
+        fn file(t: &'static str, b: impl IntoResponse) -> Response {
             ([(header::CONTENT_TYPE, t), (header::CACHE_CONTROL, "public, max-age=300")], b).into_response()
+        }
+        let image = |i: &Option<Image>| match i {
+            // An SVG opened on its own could otherwise run scripts here.
+            Some(i) => (
+                [(header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; sandbox")],
+                file(i.kind, i.bytes.clone()),
+            )
+                .into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
         };
         match p {
-            "site.css" => return file("text/css; charset=utf-8", include_str!("../site/site.css")),
+            "site.css" => return file("text/css; charset=utf-8", self.css.clone()),
+            "logo" => return image(&self.brand.logo),
+            "icon" => return image(&self.brand.icon),
             "site.js" => return file("text/javascript; charset=utf-8", include_str!("../site/site.js")),
-            "openapi.json" => return file("application/json", include_str!("../site/openapi.json")),
+            "openapi.json" => return file("application/json", self.openapi.clone()),
             "favicon.svg" => return file("image/svg+xml", include_str!("../site/favicon.svg")),
             _ => {}
         }
