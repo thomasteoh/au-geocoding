@@ -36,6 +36,10 @@ impl Files {
     pub fn extra(&self) -> PathBuf {
         self.dir.join("enrich.tsv")
     }
+    /// The folder of the keys and logs. It is the data folder unless GEOAU_DB says otherwise, so that others can be given the data alone.
+    pub fn private(&self) -> &Path {
+        self.db.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+    }
     /// Changes from before the first release loaded here. Made once by scripts/past.py and scripts/past-places.sh.
     pub fn past(&self) -> PathBuf {
         self.history.with_file_name("past.db")

@@ -1,7 +1,11 @@
 # Changelog
 
-## 1.1.1
+## 1.2.0
 
+- Administration pages at `/admin` for keys, usage, difficult searches, feedback and activity, with OpenID Connect sign-in.
+- Branding: name, accent colour, contact link, logo and browser tab icon, on the administration pages or with `geoau brand`.
+- Keys, logs and backups can be kept apart from the data, so that other users and containers can read the data. `compose.yml` and `deploy/podman.sh` now do this. To move an existing Compose installation, make a backup before the update and restore it after.
+- Several servers can use one data folder, mounted read-only.
 - The repository is now `thomasteoh/geoau`, and holds geoau only. The Go services it replaced are in the history, up to tag `v1.1.0`.
 - The image is now `ghcr.io/thomasteoh/geoau`. It was `ghcr.io/thomasteoh/au-geocoding/geoau` up to 1.0.0, and `ghcr.io/thomasteoh/geoau/geoau` for 1.1.0.
 - `deploy.sh` is now `deploy/podman.sh`, for any account, port and folder.

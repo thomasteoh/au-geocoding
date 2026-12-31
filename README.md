@@ -9,7 +9,8 @@ geoau is a self-hosted geocoder for Australian addresses and landmarks. It is on
 - **Landmarks.** Places by name, and by what is near them: `Woolworths near the intersection of Blackburn Road and Doncaster Road`.
 - **Autocomplete, reverse geocoding and CSV batches.**
 - **History.** Address changes since May 2021, an address as at a past date, and rechecking of stored results.
-- **Website.** A search page, the API documentation and an OpenAPI description, all served by the program.
+- **Website.** A search page, the API documentation and an OpenAPI description, all served by the program, with its own name, logo and colour.
+- **Administration.** Keys, usage and branding, with sign-in through any OpenID Connect provider.
 
 Addresses come from [G-NAF](https://data.gov.au/data/dataset/geocoded-national-address-file-g-naf) (15.98 million current addresses in November 2026) and landmarks mostly from [OpenStreetMap](https://www.openstreetmap.org/copyright). Neither is part of this repository or the image.
 
@@ -77,6 +78,7 @@ The website is then at http://127.0.0.1:8080. An HTTPS proxy is required for pub
 | [Search](site/docs/search.md) | Query forms and parameters |
 | [Landmarks](site/docs/landmarks.md) | Places by name and by location |
 | [Changes](site/docs/changes.md) | History and rechecking |
+| [Administration](site/docs/admin.md) | OpenID Connect sign-in, keys, branding |
 | [Server operation](site/docs/running.md) | Installation, backup, migration, monitoring |
 | [Design](docs/design.md) | How it works, the alternatives measured and known gaps |
 | [Data sources](docs/sources.md) | Origin, date and licence of each source |

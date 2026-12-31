@@ -1,5 +1,7 @@
+mod admin;
 mod api;
 mod backup;
+mod brand;
 mod build;
 mod check;
 mod context;
@@ -61,6 +63,8 @@ enum Cmd {
         /// Make a backup in this folder every day and keep the newest 14
         #[arg(long, env = "GEOAU_BACKUP_DIR")]
         backup_dir: Option<PathBuf>,
+        #[command(flatten)]
+        admin: admin::Options,
     },
     /// Fill the data folder, or bring it up to date. A running server picks up the result by itself
     Hydrate(hydrate::Sources),
@@ -172,6 +176,23 @@ enum Cmd {
         #[command(subcommand)]
         cmd: KeyCmd,
     },
+    /// Show or change the name, colour, images and contact link of the website. An empty value puts back the default
+    Brand {
+        #[arg(long)]
+        name: Option<String>,
+        /// The accent colour, such as #00573f
+        #[arg(long)]
+        colour: Option<String>,
+        /// A link for help, such as mailto:maps@example.com
+        #[arg(long)]
+        contact: Option<String>,
+        /// An SVG, PNG, WebP or JPEG file for the top of each page, or - for standard input
+        #[arg(long)]
+        logo: Option<String>,
+        /// The same for the browser tab
+        #[arg(long)]
+        icon: Option<String>,
+    },
     /// The searches geoau has most trouble with, and what users reported
     Report {
         #[arg(long, default_value_t = 50)]
@@ -219,8 +240,9 @@ async fn main() -> Result<()> {
         cmd: c.cmd,
     };
     match c.cmd {
-        Cmd::Serve { listen, require_key, trusted_proxy, refresh_days, backup_dir } => {
-            let set = api::Settings { listen, open: !require_key, proxies: trusted_proxy, refresh_days, backup_dir };
+        Cmd::Serve { listen, require_key, trusted_proxy, refresh_days, backup_dir, admin } => {
+            let admin = admin::settings(admin)?.map(Into::into);
+            let set = api::Settings { listen, open: !require_key, proxies: trusted_proxy, refresh_days, backup_dir, admin };
             api::run(c.f, set).await
         }
         Cmd::Hydrate(s) => hydrate::run(&c.f, &s),
@@ -314,13 +336,41 @@ async fn main() -> Result<()> {
                     }
                 }
                 KeyCmd::Revoke { name } => {
-                    anyhow::ensure!(
-                        d.execute("UPDATE key SET revoked=date('now') WHERE name=? AND revoked IS NULL", [&name])? == 1,
-                        "no active key named {name}"
-                    );
+                    anyhow::ensure!(store::revoke(&d, &name)?, "no active key named {name}");
                     println!("Revoked. The server stops accepting it within 5 seconds.");
                 }
             }
+            Ok(())
+        }
+        Cmd::Brand { name, colour, contact, logo, icon } => {
+            let mut d = store::open(&c.f.db)?;
+            let t = d.transaction()?;
+            for (k, v) in [("name", name), ("colour", colour), ("contact", contact)] {
+                if let Some(v) = v {
+                    brand::set(&t, k, v.as_bytes())?;
+                }
+            }
+            for (k, v) in [("logo", logo), ("icon", icon)] {
+                if let Some(v) = v {
+                    let mut b = vec![];
+                    match v.as_str() {
+                        "" => {}
+                        "-" => _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut b)?,
+                        f => b = std::fs::read(f).with_context(|| format!("reading {f}"))?,
+                    }
+                    brand::set(&t, k, &b)?;
+                }
+            }
+            t.commit()?;
+            let b = brand::load(&d)?;
+            let image = |i: Option<brand::Image>| i.map_or("default".into(), |i| format!("{}, {} bytes", i.kind, i.bytes.len()));
+            println!(
+                "name     {}\ncolour   {}\ncontact  {}",
+                b.name,
+                b.colour.as_deref().unwrap_or("default"),
+                b.contact.as_deref().unwrap_or("none")
+            );
+            println!("logo     {}\nicon     {}", image(b.logo), image(b.icon));
             Ok(())
         }
         Cmd::Report { limit } => {

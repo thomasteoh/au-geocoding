@@ -30,12 +30,13 @@ pub struct App {
     pub e: Engine,
     pub s: Store,
     pub h: History,
-    pub site: site::Site,
+    pub site: std::sync::RwLock<Arc<site::Site>>,
+    facts: site::Facts,
     limit: Mutex<HashMap<IpAddr, Use>>,
     batches: tokio::sync::Semaphore,
     n: AtomicU64,
     us: AtomicU64,
-    set: Settings,
+    pub set: Settings,
     /// What is wrong with the upkeep, by task. Shown by /healthz and /metrics.
     faults: Mutex<BTreeMap<&'static str, &'static str>>,
 }
@@ -45,6 +46,7 @@ pub struct Settings {
     pub proxies: Vec<Range>,
     pub refresh_days: u64,
     pub backup_dir: Option<PathBuf>,
+    pub admin: Option<Arc<crate::admin::Admin>>,
 }
 /// An address, or a range of them such as 10.89.0.0/16.
 #[derive(Clone, Debug)]
@@ -217,13 +219,20 @@ fn ms(t: Instant) -> f64 {
 }
 
 impl App {
-    pub fn new(e: Engine, s: Store, h: History, site: site::Site, set: Settings) -> Self {
+    pub fn new(e: Engine, s: Store, h: History, brand: crate::brand::Brand, set: Settings) -> Self {
+        let facts = site::Facts {
+            count: e.current,
+            landmarks: e.places.as_ref().map_or(0, |p| p.spots.len()),
+            release: e.d.meta.get(0).into(),
+            admin: set.admin.is_some(),
+        };
         Self {
             release: crate::build::release_id(e.d.meta.get(0)),
             e,
             s,
             h,
-            site,
+            site: Arc::new(site::Site::new(&facts, brand)).into(),
+            facts,
             limit: Default::default(),
             batches: tokio::sync::Semaphore::new(2),
             n: AtomicU64::new(0),
@@ -233,6 +242,21 @@ impl App {
         }
     }
     /// Whether this is a proxy in front of the server, or a program beside it.
+    pub fn site(&self) -> Arc<site::Site> {
+        self.site.read().unwrap().clone()
+    }
+    /// Takes in keys and branding that were changed, here or by another command.
+    pub fn reload(&self) -> Result<()> {
+        self.s.reload()?;
+        let b = crate::brand::load(&rusqlite::Connection::open(&self.s.path)?)?;
+        if b != self.site().brand {
+            *self.site.write().unwrap() = Arc::new(site::Site::new(&self.facts, b));
+        }
+        Ok(())
+    }
+    pub fn troubles(&self) -> Vec<&'static str> {
+        self.faults.lock().unwrap().values().copied().collect()
+    }
     fn near(&self, ip: IpAddr) -> bool {
         let ip = ip.to_canonical();
         ip.is_loopback() || self.set.proxies.iter().any(|r| r.has(ip))
@@ -696,7 +720,7 @@ pub fn router(a: Arc<App>) -> Router {
         .layer(DefaultBodyLimit::max(20 << 20))
         .fallback(|| async { Oops(StatusCode::NOT_FOUND, "no_such_endpoint", "No such endpoint.".into()) })
         .layer(middleware::from_fn_with_state(a.clone(), gate));
-    Router::new()
+    let open = Router::new()
         .nest("/v1", api)
         .route(
             "/healthz",
@@ -712,8 +736,11 @@ pub fn router(a: Arc<App>) -> Router {
                 format!("geoau_requests_total {}\ngeoau_request_seconds_sum {}\ngeoau_faults {}\n", a.n.load(Relaxed), a.us.load(Relaxed) as f64 / 1e6, a.faults.lock().unwrap().len()).into_response()
             }),
         )
-        .route("/", get(|State(a): S| async move { a.site.page("") }))
-        .route("/{*p}", get(|State(a): S, Path(p): Path<String>| async move { a.site.page(&p) }))
+        .route("/", get(|State(a): S| async move { a.site().page("") }))
+        .route("/{*p}", get(|State(a): S, Path(p): Path<String>| async move { a.site().page(&p) }))
+        .layer(tower_http::cors::CorsLayer::permissive());
+    // No other website may use the administration pages.
+    open.merge(crate::admin::router(&a).unwrap_or_default())
         .layer(tower_http::catch_panic::CatchPanicLayer::custom(|e: Box<dyn std::any::Any + Send>| {
             let why = e.downcast_ref::<String>().map(String::as_str).or_else(|| e.downcast_ref::<&str>().copied()).unwrap_or("");
             tracing::error!("panic: {why}");
@@ -723,10 +750,9 @@ pub fn router(a: Arc<App>) -> Router {
             let h = r.headers_mut();
             h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
             h.insert("x-frame-options", HeaderValue::from_static("DENY"));
-            h.insert("referrer-policy", HeaderValue::from_static("strict-origin-when-cross-origin"));
+            h.entry("referrer-policy").or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
             r
         }))
-        .layer(tower_http::cors::CorsLayer::permissive())
         .layer(tower_http::compression::CompressionLayer::new())
         .with_state(a)
 }
@@ -850,6 +876,7 @@ impl App {
 }
 pub async fn run(f: Files, set: Settings) -> Result<()> {
     std::fs::create_dir_all(&f.dir)?;
+    std::fs::create_dir_all(f.private())?;
     let was = stamp(&f);
     let keep = listen(set.listen)?;
     let l = tokio::net::TcpListener::from_std(keep.try_clone()?)?;
@@ -877,14 +904,15 @@ pub async fn run(f: Files, set: Settings) -> Result<()> {
     }
     // Kept until this process ends or starts again.
     let _lock = crate::backup::lock(&f)?;
-    let site = site::Site::new(e.current, e.places.as_ref().map_or(0, |p| p.spots.len()), e.d.meta.get(0));
-    let a = Arc::new(App::new(e, Store::start(&f.db)?, History::new(f.history.clone()), site, set));
+    let s = Store::start(&f.db)?;
+    let brand = crate::brand::load(&rusqlite::Connection::open(&f.db)?)?;
+    let a = Arc::new(App::new(e, s, History::new(f.history.clone()), brand, set));
     let b = a.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            if let Err(e) = b.s.reload() {
-                tracing::warn!("reading keys: {e}");
+            if let Err(e) = b.reload() {
+                tracing::warn!("reading keys and branding: {e}");
             }
         }
     });
