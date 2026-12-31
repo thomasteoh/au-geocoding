@@ -21,7 +21,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { fetch-depth: 0 }
       - name: A tag must be on main
         if: github.ref_type == 'tag'
@@ -57,8 +57,8 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
-      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
       - name: Build
         run: docker buildx build --load -t geoau:test .
       - name: Check that it starts, and says that it has no data
@@ -71,7 +71,7 @@ jobs:
           docker stop -t 10 geoau-test
           test "$(docker inspect -f '{{.State.ExitCode}}' geoau-test)" = 0
       - if: github.event_name != 'pull_request'
-        uses: docker/login-action@783ae9cac559640a24c9212dfa6cd9e998252f9a
+        uses: docker/login-action@be95718e9f639f05753fc571b0211d34cd48e08b
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -91,8 +91,8 @@ jobs:
     permissions:
       packages: write
     steps:
-      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435
-      - uses: docker/login-action@783ae9cac559640a24c9212dfa6cd9e998252f9a
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/login-action@be95718e9f639f05753fc571b0211d34cd48e08b
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
