@@ -1,116 +1,104 @@
-name: ci
+name: CI
 
-# Runs on every push and pull request, and is reused by both release
-# workflows so a tag never ships an image whose tests did not run.
-# Fixture-only (R9.2): CI never downloads real data. Actions pinned by commit
-# SHA (R9.5).
+# Tests every change. A change on main publishes ghcr.io/thomasteoh/geoau:edge, and a tag such as v1.2.0 publishes
+# :v1.2.0 and :latest. The image holds the program only; no data is downloaded, built or published here.
+# Each processor type is built on its own kind of runner, so nothing is emulated. Actions are pinned by commit.
 
 on:
+  pull_request:
   push:
     branches: [main]
-  pull_request:
-  workflow_call:
+    tags: ["v*"]
 
 permissions:
   contents: read
 
+concurrency:
+  group: geoau-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  modules:
-    name: build/vet/test (${{ matrix.module }})
+  test:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with: { fetch-depth: 0 }
+      - name: A tag must be on main
+        if: github.ref_type == 'tag'
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main"; exit 1; }
+      - name: The version is the same everywhere, and matches the tag
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          grep -q "\"version\": \"$v\"" site/openapi.json || { echo "site/openapi.json is not $v"; exit 1; }
+          grep -q "^## $v" CHANGELOG.md || { echo "CHANGELOG.md has no $v"; exit 1; }
+          [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" = "v$v" ] || { echo "Cargo.toml is $v, the tag is $GITHUB_REF_NAME"; exit 1; }
+      - name: No data in the repository
+        run: |
+          ! git ls-files -z | grep -zE '\.(bin|db|pbf|zip|psv|tar)$|(^|/)(data|backups)/|enrich\.tsv$' | tr '\0' '\n' | grep .
+      # The same version as the Dockerfile.
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy && rustup default 1.100.1
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  image:
+    needs: test
     strategy:
+      # Each processor type reports its own result.
       fail-fast: false
       matrix:
-        module: [shared, geocoding, places]
-    defaults:
-      run:
-        working-directory: ${{ matrix.module }}
-    # Each module is also built standalone (GOWORK=off) so a release image,
-    # which builds without the workspace, can never diverge from CI.
-    env:
-      GOWORK: "off"
-    steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
-        with:
-          go-version: "1.26"
-          cache-dependency-path: ${{ matrix.module }}/go.sum
-      - name: gofmt
-        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-      - name: Build
-        run: go build ./...
-      - name: Vet
-        run: go vet ./...
-      - name: Test
-        run: go test -race ./...
-
-  # INV-1: no raw query text is ever logged or emitted as telemetry. Decoding
-  # the body is fine; logging it is a violation. shared/cmd/inv1lint parses
-  # every logging call (log.*, logger.*, s.Log.*, fmt.Print*, ...) and fails on
-  # arguments that reach request input (Body, RawQuery, Query(), Form, the
-  # whole URL, or values/keys named body/query/q/prefix/...). The skipped
-  # directories are offline fixture tools that never see request input.
-  inv1:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: shared
-    env:
-      GOWORK: "off"
-    steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
-        with:
-          go-version: "1.26"
-          cache-dependency-path: shared/go.sum
-      - name: INV-1 check
-        run: go run ./cmd/inv1lint -skip ../places/cmd/gen,../places/cmd/goldenfixture ../geocoding ../places ../shared
-
-  # Corpus-subset smoke (R9.3): cmd/gen seeds a synthetic fixture DB and runs
-  # the committed corpus subset against it.
-  places-smoke:
-    runs-on: ubuntu-latest
-    needs: modules
-    defaults:
-      run:
-        working-directory: places
-    steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
-        with:
-          go-version: "1.26"
-          cache-dependency-path: places/go.sum
-      - name: Corpus-subset smoke
-        run: go run ./cmd/gen -corpus testdata/corpus.tsv -db "$RUNNER_TEMP/vic.db" -limit 50
-
-  # Contract smoke: augeo over the /resolve contract against the mock resolver
-  # (canned candidates; the geocoder never touches real data).
-  geocoding-smoke:
-    runs-on: ubuntu-latest
-    needs: modules
-    defaults:
-      run:
-        working-directory: geocoding
-    steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
-        with:
-          go-version: "1.26"
-          cache-dependency-path: geocoding/go.sum
-      - name: Contract smoke (mock resolver)
-        run: ../scripts/smoke-geocoding.sh
-
-  # Images build from the repository root so shared/ is in the context. No
-  # push here; release workflows push.
-  docker:
-    runs-on: ubuntu-latest
-    needs: modules
-    strategy:
-      fail-fast: false
-      matrix:
-        service: [geocoding, places]
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
       - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435
-      - name: Build ${{ matrix.service }} image
-        run: docker buildx build -f ${{ matrix.service }}/Dockerfile .
+      - name: Build
+        run: docker buildx build --load -t geoau:test .
+      - name: Check that it starts, and says that it has no data
+        run: |
+          # Docker refuses names of a single letter.
+          docker run -d --name geoau-test --read-only --cap-drop ALL -v geoau-test:/data -p 127.0.0.1:8080:8080 geoau:test
+          trap 'docker logs geoau-test' EXIT
+          for i in $(seq 20); do curl -s -o body -w '%{http_code}' localhost:8080/healthz > code && break; sleep 1; done
+          cat body; test "$(cat code)" = 503; grep -q no_data body
+          docker stop -t 10 geoau-test
+          test "$(docker inspect -f '{{.State.ExitCode}}' geoau-test)" = 0
+      - if: github.event_name != 'pull_request'
+        uses: docker/login-action@783ae9cac559640a24c9212dfa6cd9e998252f9a
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push
+        if: github.event_name != 'pull_request'
+        run: |
+          docker buildx build --platform linux/${{ matrix.arch }} --sbom=true --push \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "ghcr.io/${GITHUB_REPOSITORY,,}:sha-$GITHUB_SHA-${{ matrix.arch }}" .
+
+  publish:
+    needs: image
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435
+      - uses: docker/login-action@783ae9cac559640a24c9212dfa6cd9e998252f9a
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Name both builds as one image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tags=(-t "$image:$GITHUB_REF_NAME" -t "$image:latest"); else tags=(-t "$image:edge"); fi
+          docker buildx imagetools create "${tags[@]}" "$image:sha-$GITHUB_SHA-amd64" "$image:sha-$GITHUB_SHA-arm64"

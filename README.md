@@ -1,51 +1,97 @@
-# au-system
+# geoau
 
-Australian geocoding, split into two services that share one contract.
+[![CI](https://github.com/thomasteoh/geoau/actions/workflows/ci.yml/badge.svg)](https://github.com/thomasteoh/geoau/actions/workflows/ci.yml)
+[![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
-| Path | Module | What it is |
-|------|--------|------------|
-| [`geocoding/`](geocoding/README.md) | `augeocoding` | au-geocoder: the public API. Input handling, the parse ladder, ranking, auth, quotas. Owns no geo data. |
-| [`places/`](places/README.md) | `auplaces` | au-places: the resolver. Loaders, the G-NAF/OSM datasets, the `/resolve` contract endpoint. |
-| [`shared/`](shared/) | `ausystem/shared` | Code both services compile against: `contract`, `normalise`, `streettype`, `slog`, `metrics`. |
-| `deploy/` | | Prometheus scrape config for the compose stack. |
-| `scripts/` | | `smoke-geocoding.sh` (CI, mock resolver); `smoke-real.sh` (manual, both services on a real dataset). |
+geoau is a self-hosted geocoder for Australian addresses and landmarks. It is one program and a folder of data files, with no database server and no calls to other services when it answers a query.
 
-Each service is its own Go module and its own image. `go.work` ties them
-together for local development; each service's `go.mod` also carries
-`replace ausystem/shared => ../shared` so it builds standalone (`GOWORK=off`),
-which is how CI and the Dockerfiles build it.
+- **Search.** Free text or separate fields, with misspellings, missing parts, units, lots, address ranges and intersections. Every result has a confidence level and notes on how it differs from the query.
+- **Landmarks.** Places by name, and by what is near them: `Woolworths near the intersection of Blackburn Road and Doncaster Road`.
+- **Autocomplete, reverse geocoding and CSV batches.**
+- **History.** Address changes since May 2021, an address as at a past date, and rechecking of stored results.
+- **Website.** A search page, the API documentation and an OpenAPI description, all served by the program.
 
-## Develop
+Addresses come from [G-NAF](https://data.gov.au/data/dataset/geocoded-national-address-file-g-naf) (15.98 million current addresses in November 2026) and landmarks mostly from [OpenStreetMap](https://www.openstreetmap.org/copyright). Neither is part of this repository or the image.
 
-```sh
-go build ./shared/... ./geocoding/... ./places/...
-(cd geocoding && go test ./...)
-(cd places && go test ./...)
+## Example
+
+```
+curl -H "Authorization: Bearer $KEY" "http://127.0.0.1:8080/v1/search?q=36+colins+st+melborne"
 ```
 
-## Run
-
-```sh
-docker compose run --rm loader                     # build the dataset (one-shot)
-docker compose run --rm --entrypoint keygen augeo -app-db /data/app.db -label my-key
-docker compose up -d places augeo prometheus     # only augeo (8099) is published
+```json
+{
+  "query": "36 colins st melborne",
+  "status": "ok",
+  "results": [
+    {
+      "id": "GAVIC721913225",
+      "type": "address",
+      "address": "36 Collins Street, Melbourne VIC 3000",
+      "location": { "lat": -37.8136295, "lon": 144.9720833 },
+      "confidence": "medium",
+      "notes": ["Street name corrected to Collins Street", "Suburb corrected to Melbourne"]
+    }
+  ]
+}
 ```
 
-Images build from the repository root so `shared/` is in the context:
-`docker build -f geocoding/Dockerfile .` and `docker build -f places/Dockerfile .`.
+Some fields are left out here. [Response format](site/docs/results.md) lists them all.
 
-## CI and releases
+## Performance
 
-`.github/workflows/ci.yml` runs on every push to `main` and every pull
-request: gofmt, build, vet and `go test -race` per module, the INV-1 logging
-check, the places corpus-subset smoke, the geocoding contract smoke and both
-image builds. It never downloads real data.
+Measured in December 2026 on a 6-core server with 11 GB of memory. [docs/design.md](docs/design.md) has the method and the limits of these figures.
 
-Releases are per service. Tag `geocoding/vX.Y.Z` or `places/vX.Y.Z`; the
-matching release workflow reruns CI, then publishes a multi-arch image to
-`ghcr.io/<repo>/augeo` or `ghcr.io/<repo>/auplaces` with the version tag.
+| | |
+|---|---|
+| Right first answer, 120,000 sampled addresses with deliberate errors | 99.8% |
+| Address search, p50 and p99 | 0.6 and 1.4 ms |
+| Searches a second over HTTP | about 22,000 |
+| Address file | 1.1 GB |
 
-## Data
+## Installation
 
-The repository ships no data. G-NAF, OSM and Geoscape are separately licensed;
-see each service's `ATTRIBUTION.md`.
+Docker with Compose, about 1.5 GB of free memory (4 GB while loading) and 5 GB of disk are needed. Images are built for amd64 and arm64.
+
+1. Download [`compose.yml`](compose.yml) and start the server. It answers `no_data` until step 3.
+   ```
+   docker compose up -d
+   ```
+2. Download the GDA2020 zip of [G-NAF](https://data.gov.au/data/dataset/geocoded-national-address-file-g-naf).
+3. Load it. This also downloads the current OpenStreetMap extract of Australia, about 1 GB.
+   ```
+   docker compose run --rm -v "$PWD:/in:ro" geoau hydrate --gnaf /in/g-naf.zip
+   ```
+4. Create a key.
+   ```
+   docker compose exec geoau geoau key add "My application"
+   ```
+
+The website is then at http://127.0.0.1:8080. An HTTPS proxy is required for public access. [Server operation](site/docs/running.md) covers settings, updates, backups, migration and monitoring. [`deploy/podman.sh`](deploy/podman.sh) runs the image as a systemd user service with rootless Podman.
+
+## Documentation
+
+| | |
+|---|---|
+| [Quickstart](site/docs/quickstart.md) | First request, confidence levels, client examples |
+| [Search](site/docs/search.md) | Query forms and parameters |
+| [Landmarks](site/docs/landmarks.md) | Places by name and by location |
+| [Changes](site/docs/changes.md) | History and rechecking |
+| [Server operation](site/docs/running.md) | Installation, backup, migration, monitoring |
+| [Design](docs/design.md) | How it works, the alternatives measured and known gaps |
+| [Data sources](docs/sources.md) | Origin, date and licence of each source |
+
+A running server has the same pages at `/docs`.
+
+## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Releases are listed in [CHANGELOG.md](CHANGELOG.md), and security problems are reported as described in [SECURITY.md](SECURITY.md).
+
+## Licence
+
+The code is under the [Apache License 2.0](LICENSE). The data is not, and whoever runs a server must meet the terms of each source:
+
+- **G-NAF** has its own [end user licence agreement](https://data.gov.au/data/dataset/geocoded-national-address-file-g-naf/resource/09f74802-08b1-4214-a6ea-3591b2753d30). It requires attribution, and restricts the use of addresses for sending mail.
+- **OpenStreetMap** is under the Open Database Licence. Attribution is required, and a published database made from it must be shared under the same terms.
+
+[Data and licence](site/docs/data.md) has the details and the other sources. geoau is not affiliated with Geoscape Australia, Australia Post or the OpenStreetMap Foundation.

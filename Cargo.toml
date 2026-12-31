@@ -1,0 +1,54 @@
+[package]
+name = "geoau"
+version = "1.1.1"
+edition = "2024"
+description = "Self-hosted geocoder for Australian addresses and landmarks"
+license = "Apache-2.0"
+repository = "https://github.com/thomasteoh/geoau"
+readme = "README.md"
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+bytemuck = { version = "1", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
+csv = "1"
+flate2 = "1.2.0"
+libc = "0.2.192"
+md-5 = "0.10"
+memmap2 = "0.9"
+osmpbf = "0.3"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+rayon = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = { version = "0.4.47", default-features = false }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "sync", "time"] }
+tower-http = { version = "0.6", features = ["catch-panic", "compression-gzip", "cors", "limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = { version = "3.6.1", default-features = false, features = ["rustls"] }
+zip = { version = "9", default-features = false, features = ["deflate", "deflate64"] }
+
+[lints.clippy]
+# The tuples are local to one function, where a named type would say less.
+type_complexity = "allow"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[workspace]
+exclude = ["bench"]
+
+# Same speed-relevant settings without the slow link step, for day-to-day work.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

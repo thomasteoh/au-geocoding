@@ -1,0 +1,19 @@
+# Changelog
+
+## 1.1.1
+
+- The repository is now `thomasteoh/geoau`, and holds geoau only. The Go services it replaced are in the history, up to tag `v1.1.0`.
+- The image is now `ghcr.io/thomasteoh/geoau`. It was `ghcr.io/thomasteoh/au-geocoding/geoau` up to 1.0.0, and `ghcr.io/thomasteoh/geoau/geoau` for 1.1.0.
+- `deploy.sh` is now `deploy/podman.sh`, for any account, port and folder.
+
+## 1.1.0
+
+- Address changes from May 2021 and landmark changes from 2014, in the optional file `past.db`.
+- `GET /v1/address/{id}?at=` returns an address as at a past date.
+- `POST /v1/recheck` compares stored results with the current data.
+- `GET /v1/landmark/{osm_id}/history` and `GET /v1/changes?of=landmarks`.
+- Search responses include the G-NAF release.
+
+## 1.0.0
+
+- First release as a container image. `hydrate`, `backup` and `restore` load, save and move the data.

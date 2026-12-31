@@ -1,0 +1,22 @@
+name: Wrong or missing result
+description: A search returned the wrong place, or nothing
+labels: [matching]
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Please leave out personal information, and use a nearby address with the same problem if needed.
+  - type: input
+    id: query
+    attributes: { label: Query, placeholder: 36 colins st melborne }
+    validations: { required: true }
+  - type: textarea
+    id: got
+    attributes: { label: Result, description: The address and confidence returned. }
+    validations: { required: true }
+  - type: input
+    id: expected
+    attributes: { label: Expected address }
+    validations: { required: true }
+  - type: input
+    id: data
+    attributes: { label: Version and data, description: "The image tag, and `data` and `map` from /healthz." }
