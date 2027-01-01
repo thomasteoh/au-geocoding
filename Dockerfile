@@ -1,7 +1,7 @@
 # The program only. Data lives in the volume at /data: see site/docs/running.md.
 #   docker build -t geoau .
 # Base images are pinned by multi-arch digest. To update one: docker buildx imagetools inspect <image>:<tag>
-FROM docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
+FROM docker.io/library/rust:1.101.0-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS build
 WORKDIR /src
 # The libraries first, so that a change to geoau alone doesn't build them again.
 COPY Cargo.toml Cargo.lock ./
